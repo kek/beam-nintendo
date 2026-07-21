@@ -1,0 +1,7 @@
+tools/emu/
+build/
+*.3dsx
+*.elf
+*.smdh
+*.avm
+/third_party/AtomVM/
