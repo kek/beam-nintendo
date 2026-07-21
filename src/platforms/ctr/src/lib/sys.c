@@ -90,7 +90,8 @@ void sys_register_listener(GlobalContext *global, struct EventListener *listener
 
 void sys_unregister_listener(GlobalContext *global, struct EventListener *listener)
 {
-    synclist_wrlock(&global->listeners);
+    struct ListHead *listeners = synclist_wrlock(&global->listeners);
+    UNUSED(listeners);
     list_remove(&listener->listeners_list_head);
     synclist_unlock(&global->listeners);
 }

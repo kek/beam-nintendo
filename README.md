@@ -1,0 +1,87 @@
+# beam-nintendo — AtomVM on the Nintendo 3DS
+
+Run real compiled **Elixir/Erlang** on a Nintendo 3DS by porting
+[AtomVM](https://github.com/atomvm/AtomVM) — a small, complete BEAM built for
+microcontrollers — to the 3DS as a new platform, **`ctr`**.
+
+The core `libAtomVM` (bytecode loader, scheduler, GC, terms) is cross-compiled
+**unchanged** for the ARM11; only a thin platform layer is new. The port is
+modeled on AtomVM's rp2040 (Raspberry Pi Pico) port.
+
+## Status
+
+| Milestone | What it proves | State |
+|-----------|----------------|-------|
+| **M0** boots | core BEAM cross-compiles, links, packages to `.3dsx` | ✅ builds |
+| **M1** runs Erlang | a compiled `.beam` loads from RomFS and runs | ✅ builds |
+| **M2** interactive | `spawn`/`send`/`receive` + button input | ✅ builds |
+
+**Build-verified, not yet runtime-verified.** Everything compiles to a valid
+`.3dsx` containing real BEAM bytecode. On-device behavior has **not** been
+confirmed: the headless CI environment can't drive the Azahar GUI emulator.
+Validate by running on the Azahar desktop app or on hardware via `3dslink`
+(see below). Note also the OTP caveat under *Requirements*.
+
+## Layout
+
+```
+src/platforms/ctr/          the port (kept out of the pristine submodule)
+  src/main.c                libctru init, RomFS app.avm loader, run start/0
+  src/lib/sys.c             sys.h contract: single-core, ARM11-tick time, loader
+  src/lib/platform_nifs.c   the :ctr module (buttons, vblank)
+  src/lib/ctr_sys.h         port/NIF registries, EventListener
+  src/lib/platform_defaultatoms.c
+apps/hello/hello.erl        M1 smoke test
+apps/demo/demo.erl          M2 interactive demo (A=+1, B=-1, START=quit)
+tools/build.sh              compile -> pack app.avm -> embed -> build .3dsx
+third_party/AtomVM          upstream AtomVM (submodule, pinned v0.6.6)
+docs/superpowers/specs/     design spec
+```
+
+## Requirements
+
+- **devkitPro** with devkitARM, libctru, citro2d/citro3d (`DEVKITPRO` set).
+- **erlc from OTP ≤ 27.** AtomVM 0.6.6 cannot read BEAM files from newer OTP.
+  Set `ERLC` to an OTP 26/27 `erlc` (e.g. via asdf). Building with a newer OTP
+  will pack fine but the modules may fail to load at runtime.
+- **mbedtls@3** on the host (only to build the PackBEAM packing tool):
+  `brew install mbedtls@3`.
+- Clone with submodules: `git clone --recurse-submodules …` (or
+  `git submodule update --init`).
+
+## Build
+
+```sh
+export DEVKITPRO=/opt/devkitpro
+export ERLC="$HOME/.asdf/installs/erlang/26.2.5/bin/erlc"   # any OTP <= 27
+
+tools/build.sh apps/demo      # M2 interactive demo (default)
+# or
+tools/build.sh apps/hello     # M1 hello
+```
+
+Output: `build/atomvm_ctr.3dsx`.
+
+## Run
+
+- **Hardware** (3DS running the Homebrew Launcher):
+  `3dslink build/atomvm_ctr.3dsx` (or copy to the SD card's `/3ds/`).
+  Output prints to the bottom screen.
+- **Emulator**: open `build/atomvm_ctr.3dsx` in the **Azahar** desktop app
+  (a maintained Citra fork). A copy is vendored under `tools/emu/`.
+
+## How it works
+
+1. `tools/build.sh` compiles the app's `.erl` with host `erlc`, then packs the
+   `.beam`s into `app.avm` (AtomVM PackBEAM format) with the start module flagged.
+2. `app.avm` is embedded as a **RomFS** asset in the `.3dsx`.
+3. On boot, `main.c` inits libctru (gfx + bottom-screen console + RomFS), reads
+   `romfs:/app.avm` into RAM, and runs the start module's `start/0` via
+   `context_execute_loop`.
+4. Elixir/Erlang reaches the hardware through the `:ctr` NIFs
+   (`ctr:main_loop/0`, `ctr:scan_input/0`, `ctr:keys_down/0`, `ctr:keys_held/0`,
+   `ctr:wait_vblank/0`); console output uses `erlang:display/1`.
+
+## License
+
+The `ctr` port follows AtomVM's licensing: Apache-2.0 OR LGPL-2.1-or-later.
