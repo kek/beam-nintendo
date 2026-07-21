@@ -11,6 +11,7 @@
 #include <stdlib.h>
 
 #include <3ds.h>
+#include <citro2d.h>
 
 #include <avmpack.h>
 #include <context.h>
@@ -22,6 +23,10 @@
 #include "ctr_sys.h"
 
 #define APP_AVM_PATH "romfs:/app.avm"
+
+// citro2d render target for the top screen, shared with the :ctr graphics NIFs
+// (see platform_nifs.c). NULL until graphics are initialized.
+C3D_RenderTarget *ctr_gfx_top = NULL;
 
 #define ATOMVM_BANNER \
     "\n" \
@@ -97,7 +102,13 @@ int main(int argc, char *argv[])
     (void) argv;
 
     gfxInitDefault();
+    // citro2d on the top screen; text console on the bottom (order per the
+    // devkitPro 2d_shapes example, which mixes console + citro2d).
+    C3D_Init(C3D_DEFAULT_CMDBUF_SIZE);
+    C2D_Init(C2D_DEFAULT_MAX_OBJECTS);
+    C2D_Prepare();
     consoleInit(GFX_BOTTOM, NULL);
+    ctr_gfx_top = C2D_CreateScreenTarget(GFX_TOP, GFX_LEFT);
 
     printf("%s", ATOMVM_BANNER);
 
@@ -119,6 +130,8 @@ int main(int argc, char *argv[])
 
     wait_for_exit();
 
+    C2D_Fini();
+    C3D_Fini();
     gfxExit();
     return result;
 }

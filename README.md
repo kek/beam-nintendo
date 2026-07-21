@@ -13,8 +13,9 @@ modeled on AtomVM's rp2040 (Raspberry Pi Pico) port.
 | Milestone | What it proves | State |
 |-----------|----------------|-------|
 | **M0** boots | core BEAM cross-compiles, links, packages to `.3dsx` | ✅ builds |
-| **M1** runs Erlang | a compiled `.beam` loads from RomFS and runs | ✅ builds |
+| **M1** runs Erlang | a compiled `.beam` loads from RomFS and runs | ✅ hardware |
 | **M2** interactive | `spawn`/`send`/`receive` + button input | ✅ builds |
+| **M3** graphics | citro2d drawing on the top screen (movable square) | ✅ builds |
 
 **M1 confirmed on hardware.** `hello` runs on a real 3DS. **M2** initially
 crashed with `error:undef` because only the app `.beam` was packed and AtomVM
@@ -29,7 +30,7 @@ loaded lazily from the pack.
 src/platforms/ctr/          the port (kept out of the pristine submodule)
   src/main.c                libctru init, RomFS app.avm loader, run start/0
   src/lib/sys.c             sys.h contract: single-core, ARM11-tick time, loader
-  src/lib/platform_nifs.c   the :ctr module (buttons, vblank)
+  src/lib/platform_nifs.c   the :ctr module (buttons, vblank, citro2d drawing)
   src/lib/ctr_sys.h         port/NIF registries, EventListener
   src/lib/platform_defaultatoms.c
 apps/hello/hello.erl        M1 smoke test
@@ -81,9 +82,13 @@ Output: `build/atomvm_ctr.3dsx`.
 3. On boot, `main.c` inits libctru (gfx + bottom-screen console + RomFS), reads
    `romfs:/app.avm` into RAM, and runs the start module's `start/0` via
    `context_execute_loop`.
-4. Elixir/Erlang reaches the hardware through the `:ctr` NIFs
-   (`ctr:main_loop/0`, `ctr:scan_input/0`, `ctr:keys_down/0`, `ctr:keys_held/0`,
-   `ctr:wait_vblank/0`); console output uses `erlang:display/1`.
+4. Elixir/Erlang reaches the hardware through the `:ctr` NIFs:
+   - input: `ctr:main_loop/0`, `ctr:scan_input/0`, `ctr:keys_down/0`,
+     `ctr:keys_held/0` (button bitmasks; see `3ds/services/hid.h`).
+   - graphics (citro2d, top screen): `ctr:frame_begin/1` (clear to `0xRRGGBB`),
+     `ctr:draw_rect/5` (x,y,w,h,rgb), `ctr:draw_circle/4` (x,y,r,rgb),
+     `ctr:frame_end/0` (present, waits for vblank).
+   - `ctr:wait_vblank/0` for text-only apps; console output uses `io:format`.
 
 ## License
 

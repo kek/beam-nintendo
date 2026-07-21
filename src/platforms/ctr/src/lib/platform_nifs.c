@@ -14,12 +14,23 @@
 #include "platform_nifs.h"
 
 #include <3ds.h>
+#include <citro2d.h>
 
 #include <defaultatoms.h>
 #include <nifs.h>
 #include <term.h>
 
 #include "ctr_sys.h"
+
+// Top-screen render target, created in main.c.
+extern C3D_RenderTarget *ctr_gfx_top;
+
+// Colors are passed from Erlang as a 0xRRGGBB integer (fits an immediate);
+// alpha is forced opaque.
+static inline u32 ctr_rgb(avm_int_t rgb)
+{
+    return C2D_Color32((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF, 0xFF);
+}
 
 // ctr:main_loop/0 -> boolean(). true while the app should keep running
 // (HOME/power not requested).
@@ -75,6 +86,64 @@ static term nif_ctr_wait_vblank(Context *ctx, int argc, term argv[])
     return OK_ATOM;
 }
 
+// ctr:frame_begin/1 -> ok. Start a top-screen frame and clear it to the given
+// 0xRRGGBB color. Draw calls must happen between frame_begin and frame_end.
+static term nif_ctr_frame_begin(Context *ctx, int argc, term argv[])
+{
+    UNUSED(ctx);
+    UNUSED(argc);
+    C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
+    C2D_TargetClear(ctr_gfx_top, ctr_rgb(term_to_int(argv[0])));
+    C2D_SceneBegin(ctr_gfx_top);
+    return OK_ATOM;
+}
+
+// ctr:frame_end/0 -> ok. Present the top-screen frame (waits for vblank).
+static term nif_ctr_frame_end(Context *ctx, int argc, term argv[])
+{
+    UNUSED(ctx);
+    UNUSED(argc);
+    UNUSED(argv);
+    C3D_FrameEnd(0);
+    return OK_ATOM;
+}
+
+// ctr:draw_rect/5 (X, Y, W, H, RGB) -> ok.
+static term nif_ctr_draw_rect(Context *ctx, int argc, term argv[])
+{
+    UNUSED(ctx);
+    UNUSED(argc);
+    C2D_DrawRectSolid(
+        (float) term_to_int(argv[0]), (float) term_to_int(argv[1]), 0.0f,
+        (float) term_to_int(argv[2]), (float) term_to_int(argv[3]),
+        ctr_rgb(term_to_int(argv[4])));
+    return OK_ATOM;
+}
+
+// ctr:draw_circle/4 (X, Y, Radius, RGB) -> ok.
+static term nif_ctr_draw_circle(Context *ctx, int argc, term argv[])
+{
+    UNUSED(ctx);
+    UNUSED(argc);
+    C2D_DrawCircleSolid(
+        (float) term_to_int(argv[0]), (float) term_to_int(argv[1]), 0.0f,
+        (float) term_to_int(argv[2]), ctr_rgb(term_to_int(argv[3])));
+    return OK_ATOM;
+}
+
+static const struct Nif ctr_frame_begin_nif = {
+    .base.type = NIFFunctionType, .nif_ptr = nif_ctr_frame_begin
+};
+static const struct Nif ctr_frame_end_nif = {
+    .base.type = NIFFunctionType, .nif_ptr = nif_ctr_frame_end
+};
+static const struct Nif ctr_draw_rect_nif = {
+    .base.type = NIFFunctionType, .nif_ptr = nif_ctr_draw_rect
+};
+static const struct Nif ctr_draw_circle_nif = {
+    .base.type = NIFFunctionType, .nif_ptr = nif_ctr_draw_circle
+};
+
 static const struct Nif ctr_main_loop_nif = {
     .base.type = NIFFunctionType, .nif_ptr = nif_ctr_main_loop
 };
@@ -107,6 +176,18 @@ const struct Nif *platform_nifs_get_nif(const char *nifname)
     }
     if (strcmp("ctr:wait_vblank/0", nifname) == 0) {
         return &ctr_wait_vblank_nif;
+    }
+    if (strcmp("ctr:frame_begin/1", nifname) == 0) {
+        return &ctr_frame_begin_nif;
+    }
+    if (strcmp("ctr:frame_end/0", nifname) == 0) {
+        return &ctr_frame_end_nif;
+    }
+    if (strcmp("ctr:draw_rect/5", nifname) == 0) {
+        return &ctr_draw_rect_nif;
+    }
+    if (strcmp("ctr:draw_circle/4", nifname) == 0) {
+        return &ctr_draw_circle_nif;
     }
     return nif_collection_resolve_nif(nifname);
 }
