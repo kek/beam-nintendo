@@ -18,7 +18,9 @@
 start() ->
     erlang:display(<<"AtomVM interactive demo on the 3DS">>),
     erlang:display(<<"A = +1   B = -1   START = quit">>),
-    Counter = spawn(fun() -> counter_loop(0) end),
+    %% spawn_opt/2 is a registered AtomVM NIF; plain spawn/1 lives in the
+    %% (unbundled) estdlib erlang.beam, so call the NIF directly.
+    Counter = spawn_opt(fun() -> counter_loop(0) end, []),
     main_loop(Counter),
     ok.
 
