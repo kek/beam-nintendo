@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 #
-# Build the AtomVM 3DS (ctr) homebrew: compile the demo, pack it into app.avm,
-# embed it in RomFS, and produce atomvm_ctr.3dsx.
+# Build the AtomVM 3DS (ctr) homebrew: compile the app, bundle it with the
+# AtomVM standard library (atomvmlib), embed in RomFS, and produce
+# atomvm_ctr.3dsx.
 #
 # Usage:  tools/build.sh [app_dir]
-#   app_dir  directory holding the .erl demo (default: apps/demo)
+#   app_dir  directory holding the .erl app (default: apps/demo)
 #
-# Requires: devkitPro (DEVKITPRO set), an OTP 26/27 erlc, and mbedtls@3 on the
-# host (for the PackBEAM tool). See README.md.
+# Requires: devkitPro (DEVKITPRO set), an OTP 26/27 erlc (ERLC), and mbedtls@3
+# on the host (for PackBEAM). See README.md.
 
 set -euo pipefail
 
@@ -21,28 +22,36 @@ ROMFS="$ROOT/src/platforms/ctr/romfs"
 
 : "${DEVKITPRO:?set DEVKITPRO (e.g. /opt/devkitpro)}"
 
-# erlc: prefer OTP <= 27 (AtomVM 0.6.6 does not read newer BEAM files).
+# erlc: MUST be OTP <= 27 (AtomVM 0.6.6 cannot read newer BEAM files). The same
+# OTP is used to compile the app and the bundled standard library.
 ERLC="${ERLC:-erlc}"
+ERLC_BIN="$(command -v "$ERLC")"
+# Put this OTP's bin first so the AtomVM lib build (erlc/escript) uses it too.
+export PATH="$(cd "$(dirname "$ERLC_BIN")" && pwd):$PATH"
 MBEDTLS3="$(brew --prefix mbedtls@3 2>/dev/null || echo /opt/homebrew/opt/mbedtls@3)"
 
-echo ">> [1/5] Build host PackBEAM tool"
+echo ">> [1/5] Build host PackBEAM + AtomVM standard library (atomvmlib), OTP-pinned, no Elixir"
 cmake -S "$ATOMVM" -B "$HOST_BUILD" -DCMAKE_BUILD_TYPE=Release \
-    -DCMAKE_PREFIX_PATH="$MBEDTLS3" >/dev/null
-cmake --build "$HOST_BUILD" --target PackBEAM -j4 >/dev/null
+    -DCMAKE_PREFIX_PATH="$MBEDTLS3" \
+    -DCMAKE_DISABLE_FIND_PACKAGE_Elixir=TRUE >/dev/null
+cmake --build "$HOST_BUILD" --target PackBEAM atomvmlib -j4 >/dev/null
 PACKBEAM="$HOST_BUILD/tools/packbeam/PackBEAM"
+ATOMVMLIB="$HOST_BUILD/libs/atomvmlib.avm"
+[ -f "$ATOMVMLIB" ] || { echo "atomvmlib.avm not built"; exit 1; }
 
-echo ">> [2/5] Compile demo (.erl -> .beam) with $($ERLC -version 2>&1 | head -1 || echo erlc)"
+echo ">> [2/5] Compile app (.erl -> .beam)"
 BEAM_OUT="$BUILD/beam"
-mkdir -p "$BEAM_OUT"
-# Compile the start module first so PackBEAM flags it as the entry point.
+rm -rf "$BEAM_OUT"; mkdir -p "$BEAM_OUT"
+# The first .erl (alphabetically) is the start module; PackBEAM flags it.
 START_SRC="$(ls "$APP_DIR"/*.erl | head -1)"
 "$ERLC" -o "$BEAM_OUT" "$APP_DIR"/*.erl
 
-echo ">> [3/5] Pack app.avm"
+echo ">> [3/5] Pack app.avm (app + atomvmlib for spawn/1, io, lists, ...)"
 START_BEAM="$BEAM_OUT/$(basename "${START_SRC%.erl}").beam"
-OTHER_BEAMS=$(ls "$BEAM_OUT"/*.beam | grep -v "$START_BEAM" || true)
-"$PACKBEAM" "$ROMFS/app.avm" "$START_BEAM" $OTHER_BEAMS
-"$PACKBEAM" -l "$ROMFS/app.avm"
+OTHER_BEAMS=$(ls "$BEAM_OUT"/*.beam | grep -v "^$START_BEAM$" || true)
+# PackBEAM merges .beam and .avm inputs; the standard library is loaded lazily.
+"$PACKBEAM" "$ROMFS/app.avm" "$START_BEAM" $OTHER_BEAMS "$ATOMVMLIB"
+"$PACKBEAM" -l "$ROMFS/app.avm" | head -1
 
 echo ">> [4/5] Configure + build ctr .3dsx"
 cmake -S "$ROOT/src/platforms/ctr" -B "$CTR_BUILD" \

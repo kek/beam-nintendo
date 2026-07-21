@@ -16,11 +16,12 @@ modeled on AtomVM's rp2040 (Raspberry Pi Pico) port.
 | **M1** runs Erlang | a compiled `.beam` loads from RomFS and runs | ✅ builds |
 | **M2** interactive | `spawn`/`send`/`receive` + button input | ✅ builds |
 
-**Build-verified, not yet runtime-verified.** Everything compiles to a valid
-`.3dsx` containing real BEAM bytecode. On-device behavior has **not** been
-confirmed: the headless CI environment can't drive the Azahar GUI emulator.
-Validate by running on the Azahar desktop app or on hardware via `3dslink`
-(see below). Note also the OTP caveat under *Requirements*.
+**M1 confirmed on hardware.** `hello` runs on a real 3DS. **M2** initially
+crashed with `error:undef` because only the app `.beam` was packed and AtomVM
+0.6.6 has no built-in `spawn/1`; the build now **bundles the AtomVM standard
+library** (`atomvmlib`: estdlib + eavmlib + alisp), so `spawn/1`, `io:format`,
+`lists`, etc. resolve. The stdlib is compiled with the same OTP as the app and
+loaded lazily from the pack.
 
 ## Layout
 
@@ -72,8 +73,10 @@ Output: `build/atomvm_ctr.3dsx`.
 
 ## How it works
 
-1. `tools/build.sh` compiles the app's `.erl` with host `erlc`, then packs the
-   `.beam`s into `app.avm` (AtomVM PackBEAM format) with the start module flagged.
+1. `tools/build.sh` compiles the app's `.erl` with host `erlc`, builds the
+   AtomVM standard library (`atomvmlib.avm`, Elixir disabled), then packs the
+   app `.beam`s **plus** `atomvmlib.avm` into `app.avm` (PackBEAM format) with
+   the start module flagged. Standard-library modules load lazily on first call.
 2. `app.avm` is embedded as a **RomFS** asset in the `.3dsx`.
 3. On boot, `main.c` inits libctru (gfx + bottom-screen console + RomFS), reads
    `romfs:/app.avm` into RAM, and runs the start module's `start/0` via

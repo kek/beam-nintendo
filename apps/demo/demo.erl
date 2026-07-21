@@ -2,7 +2,7 @@
 %%
 %% A separate `counter' process owns the state; the main process polls input
 %% each frame and sends it messages. Exercises spawn/send/receive plus the
-%% :ctr input NIFs.
+%% :ctr input NIFs. Uses the bundled AtomVM standard library (spawn/1, io).
 %%
 %%   A     -> increment
 %%   B     -> decrement
@@ -16,11 +16,9 @@
 -define(KEY_START, 8).
 
 start() ->
-    erlang:display(<<"AtomVM interactive demo on the 3DS">>),
-    erlang:display(<<"A = +1   B = -1   START = quit">>),
-    %% spawn_opt/2 is a registered AtomVM NIF; plain spawn/1 lives in the
-    %% (unbundled) estdlib erlang.beam, so call the NIF directly.
-    Counter = spawn_opt(fun() -> counter_loop(0) end, []),
+    io:format("AtomVM interactive demo on the 3DS~n"),
+    io:format("A = +1   B = -1   START = quit~n"),
+    Counter = spawn(fun() -> counter_loop(0) end),
     main_loop(Counter),
     ok.
 
@@ -52,13 +50,13 @@ counter_loop(N) ->
     receive
         incr ->
             N2 = N + 1,
-            erlang:display(N2),
+            io:format("count = ~p~n", [N2]),
             counter_loop(N2);
         decr ->
             N2 = N - 1,
-            erlang:display(N2),
+            io:format("count = ~p~n", [N2]),
             counter_loop(N2);
         stop ->
-            erlang:display(<<"counter stopped">>),
+            io:format("counter stopped~n"),
             ok
     end.
