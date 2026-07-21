@@ -1,0 +1,3 @@
+[submodule "third_party/AtomVM"]
+	path = third_party/AtomVM
+	url = https://github.com/atomvm/AtomVM.git
