@@ -4,6 +4,11 @@
  * Single-core (AVM_NO_SMP). Time comes from the ARM11 system tick; AVM packs
  * are read from RomFS into RAM. No sockets/select, no mbedtls.
  *
+ * Copyright 2026 Karl Eklund
+ * Copyright 2022 Paul Guyot <pguyot@kallisys.net>
+ *
+ * Derived from AtomVM's rp2040 port (src/platforms/rp2040/src/lib/sys.c).
+ *
  * SPDX-License-Identifier: Apache-2.0 OR LGPL-2.1-or-later
  */
 

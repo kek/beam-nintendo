@@ -90,6 +90,19 @@ Output: `build/atomvm_ctr.3dsx`.
      `ctr:frame_end/0` (present, waits for vblank).
    - `ctr:wait_vblank/0` for text-only apps; console output uses `io:format`.
 
-## License
+## License and attribution
 
-The `ctr` port follows AtomVM's licensing: Apache-2.0 OR LGPL-2.1-or-later.
+Licensed under **Apache-2.0 OR LGPL-2.1-or-later**, the same dual license as
+AtomVM. Full texts: [`LICENSE`](LICENSE) (Apache-2.0) and
+[`LICENSES/`](LICENSES) (both).
+
+The `ctr` platform is a **derivative work of AtomVM**, adapted from its rp2040
+(Raspberry Pi Pico) port — Copyright 2022–2023 Paul Guyot and the AtomVM
+contributors. Per-file `Copyright` headers record which upstream file each one
+derives from. `third_party/AtomVM` is upstream AtomVM, unmodified, under its own
+license.
+
+The 3DS is Nintendo hardware; this project contains no Nintendo code or assets.
+It builds against [devkitPro](https://devkitpro.org/)'s devkitARM, libctru, and
+citro2d/citro3d, which carry their own licenses and are not redistributed here.
+"Nintendo 3DS" and "CTR" are used descriptively to identify the target platform.

@@ -4,6 +4,11 @@
  * Boots libctru, loads a PackBEAM (.avm) from RomFS, and runs its start module.
  * Modeled on AtomVM's rp2040 port (context_new + context_execute_loop).
  *
+ * Copyright 2026 Karl Eklund
+ * Copyright 2022 Paul Guyot <pguyot@kallisys.net>
+ *
+ * Derived from AtomVM's rp2040 port (src/platforms/rp2040/src/main.c).
+ *
  * SPDX-License-Identifier: Apache-2.0 OR LGPL-2.1-or-later
  */
 

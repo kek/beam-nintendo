@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
 #
+# Copyright 2026 Karl Eklund
+#
+# SPDX-License-Identifier: Apache-2.0 OR LGPL-2.1-or-later
+#
 # Build the AtomVM 3DS (ctr) homebrew: compile the app, bundle it with the
 # AtomVM standard library (atomvmlib), embed in RomFS, and produce
 # atomvm_ctr.3dsx.
