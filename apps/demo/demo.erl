@@ -1,32 +1,62 @@
-%% M3 graphics demo: move a square around the top screen with the D-pad.
+%% Graphics + input demo: move a square around the top screen and label it with
+%% text drawn on that same screen.
 %%
-%% Draws with citro2d via the :ctr graphics NIFs, reads the D-pad each frame,
-%% and hands position updates to a separate logger process (spawn/send/receive)
-%% that prints to the bottom-screen console. So: graphics + input + concurrency
-%% together, all driven from Erlang.
+%% The square follows the Circle Pad's true analog deflection (ctr:circle_pad/0)
+%% or the D-pad, and its coordinates are drawn on the top screen with citro2d
+%% text (ctr:draw_text/5) rather than printed to the bottom-screen console --
+%% which is the point of the text NIFs. A separate logger process still mirrors
+%% them to the console, so the console keeps working alongside citro2d text, and
+%% graphics + text + input + concurrency are all exercised at once.
 %%
-%%   D-pad -> move the square
-%%   START -> quit
+%%   Circle Pad -> move the square (speed follows deflection)
+%%   D-pad      -> move the square (fixed speed)
+%%   START      -> quit
 -module(demo).
 -export([start/0]).
 
-%% libctru HID bitmasks (3ds/services/hid.h).
+%% The movement maths is pure, so it is unit-tested on the host, where a stick
+%% deflection can be made up. Compile with -DTEST; see test/host/demo_tests.erl.
+-ifdef(TEST).
+-export([move/4, axis/1, cpad_dirs/1]).
+-endif.
+
+%% libctru HID bitmasks (3ds/services/hid.h). The KEY_CPAD_* bits sit at 28-31
+%% and only reach Erlang because keys_held/0 stopped masking to 0xFFFF.
 -define(KEY_START, 8).
 -define(KEY_DRIGHT, 16).
 -define(KEY_DLEFT, 32).
 -define(KEY_DUP, 64).
 -define(KEY_DDOWN, 128).
+-define(KEY_CPAD_RIGHT, 16#10000000).
+-define(KEY_CPAD_LEFT, 16#20000000).
+-define(KEY_CPAD_UP, 16#40000000).
+-define(KEY_CPAD_DOWN, 16#80000000).
 
 %% Top screen is 400x240.
 -define(TOP_W, 400).
 -define(TOP_H, 240).
 -define(SIZE, 24).
 -define(SPEED, 3).
+
+%% Circle Pad axes read roughly -156..156. The deadzone keeps a resting stick
+%% from drifting; full deflection moves CPAD_SPEED pixels per frame.
+-define(CPAD_MAX, 156).
+-define(CPAD_DEADZONE, 20).
+-define(CPAD_SPEED, 4).
+
 -define(BG, 16#101828).
 -define(FG, 16#68B0D8).
+-define(INK, 16#F0F4F8).
+-define(INK_DIM, 16#7C8AA0).
+
+%% The system font's glyphs are 30px tall at scale 1.0, which is a third of the
+%% screen; a HUD wants something smaller.
+-define(TEXT_SCALE, 0.5).
+-define(HINT_SCALE, 0.4).
+-define(LINE_H, 18).
 
 start() ->
-    io:format("Move the square with the D-pad. START = quit~n"),
+    io:format("Circle Pad or D-pad moves the square. START = quit~n"),
     Logger = spawn(fun logger_loop/0),
     X0 = (?TOP_W - ?SIZE) div 2,
     Y0 = (?TOP_H - ?SIZE) div 2,
@@ -44,8 +74,10 @@ loop(X, Y, Logger) ->
                 true ->
                     Logger ! stop;
                 false ->
-                    {X2, Y2} = move(X, Y, Held),
-                    render(X2, Y2),
+                    %% Analog values reflect the same scan_input as the bitmasks.
+                    Pad = ctr:circle_pad(),
+                    {X2, Y2} = move(X, Y, Held, Pad),
+                    render(X2, Y2, Held, Pad),
                     case {X2, Y2} =/= {X, Y} of
                         true -> Logger ! {pos, X2, Y2};
                         false -> ok
@@ -54,17 +86,56 @@ loop(X, Y, Logger) ->
             end
     end.
 
-render(X, Y) ->
+render(X, Y, Held, {Cx, Cy}) ->
     ctr:frame_begin(?BG),
     ctr:draw_rect(X, Y, ?SIZE, ?SIZE, ?FG),
+    ctr:draw_text(8, 8, ?TEXT_SCALE, ?INK, io_lib:format("square ~p, ~p", [X, Y])),
+    ctr:draw_text(8, 8 + ?LINE_H, ?TEXT_SCALE, ?INK,
+        io_lib:format("cpad ~p, ~p", [Cx, Cy])),
+    ctr:draw_text(8, 8 + 2 * ?LINE_H, ?TEXT_SCALE, ?INK_DIM,
+        ["held ", cpad_dirs(Held)]),
+    ctr:draw_text(8, ?TOP_H - 20, ?HINT_SCALE, ?INK_DIM,
+        "Circle Pad or D-pad to move, START to quit"),
     ctr:frame_end().
 
-move(X, Y, Keys) ->
-    Dx = dir(Keys, ?KEY_DRIGHT) - dir(Keys, ?KEY_DLEFT),
-    Dy = dir(Keys, ?KEY_DDOWN) - dir(Keys, ?KEY_DUP),
-    X2 = clamp(X + Dx * ?SPEED, 0, ?TOP_W - ?SIZE),
-    Y2 = clamp(Y + Dy * ?SPEED, 0, ?TOP_H - ?SIZE),
+%% The digital Circle Pad directions libctru derives from the stick. Printing
+%% them shows the widened key bitmask arriving intact, next to the analog pair.
+cpad_dirs(Keys) ->
+    Names = [
+        {?KEY_CPAD_UP, "up "},
+        {?KEY_CPAD_DOWN, "down "},
+        {?KEY_CPAD_LEFT, "left "},
+        {?KEY_CPAD_RIGHT, "right "}
+    ],
+    case [Name || {Mask, Name} <- Names, (Keys band Mask) =/= 0] of
+        [] -> "-";
+        Dirs -> Dirs
+    end.
+
+%% The Circle Pad wins whenever it is out of its deadzone; otherwise the D-pad.
+move(X, Y, Keys, {Cx, Cy}) ->
+    %% The pad's Y axis is positive upwards, the screen's is positive downwards.
+    {Dx, Dy} =
+        case {axis(Cx), axis(-Cy)} of
+            {0, 0} ->
+                {?SPEED * (dir(Keys, ?KEY_DRIGHT) - dir(Keys, ?KEY_DLEFT)),
+                    ?SPEED * (dir(Keys, ?KEY_DDOWN) - dir(Keys, ?KEY_DUP))};
+            Analog ->
+                Analog
+        end,
+    X2 = clamp(X + Dx, 0, ?TOP_W - ?SIZE),
+    Y2 = clamp(Y + Dy, 0, ?TOP_H - ?SIZE),
     {X2, Y2}.
+
+%% One Circle Pad axis -> pixels per frame, at least 1 once past the deadzone so
+%% a small deflection still moves.
+axis(V) when V > ?CPAD_DEADZONE ->
+    clamp(((V - ?CPAD_DEADZONE) * ?CPAD_SPEED) div (?CPAD_MAX - ?CPAD_DEADZONE),
+        1, ?CPAD_SPEED);
+axis(V) when V < -?CPAD_DEADZONE ->
+    -axis(-V);
+axis(_V) ->
+    0.
 
 dir(Keys, Mask) ->
     case (Keys band Mask) =/= 0 of
