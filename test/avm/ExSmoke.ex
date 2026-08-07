@@ -26,7 +26,8 @@ defmodule ExSmoke do
   @key_cpad_down 0x80000000
 
   def start do
-    checks = keys_checks() ++ elixir_checks() ++ demo_checks() ++ touch_checks()
+    checks =
+      keys_checks() ++ elixir_checks() ++ demo_checks() ++ touch_checks() ++ sprite_checks()
     failures = for {:fail, _, _, _} = f <- checks, do: f
 
     Enum.each(failures, fn {:fail, what, got, want} ->
@@ -149,6 +150,43 @@ defmodule ExSmoke do
         "touch #{DemoEx.touch_label({160, 120})}", "touch 160, 120"),
       expect("touch label at rest interpolates",
         "touch #{DemoEx.touch_label(:none)}", "touch -")
+    ]
+  end
+
+  # The sprite maths and the sheet-handle dispatch, run by AtomVM, matching
+  # avm_smoke.erl's sprite_checks/0.
+  #
+  # There are no :ctr NIFs here, so nothing is loaded and nothing is drawn. What
+  # this exercises is what the demo asks the VM for every frame once a sheet is
+  # in play: a clause head selecting on :none versus an integer handle, div of a
+  # *negative* number (how the 32px sprite is centred on the 24px square), and
+  # the module attribute holding the RomFS path surviving as a binary the NIF
+  # can fold as chardata.
+  defp sprite_checks do
+    sheet = 16
+
+    [
+      expect("sprite centred on the square", DemoEx.sprite_pos({100, 100}), {96, 96}),
+      expect("negative offset does not go off the left edge", DemoEx.sprite_pos({0, 0}), {0, 0}),
+      expect("sprite clamped at the far corner", DemoEx.sprite_pos({376, 216}), {368, 208}),
+      expect("sprite clamped on x alone", DemoEx.sprite_pos({376, 100}), {368, 96}),
+      # div/2 of a negative number, isolated from the clamps around it.
+      expect("div of a negative rounds toward zero", div(24 - 32, 2), -4),
+      expect("no keys picks the first sprite", DemoEx.sprite_index(0), 0),
+      expect("A picks the second sprite", DemoEx.sprite_index(1), 1),
+      # &&& against a mask well past 2^27 must not be read as the A bit.
+      expect("cpad down is not A", DemoEx.sprite_index(@key_cpad_down), 0),
+      # Clause selection on an atom versus an integer, which is how the demo
+      # decides between a sprite and the fallback square each frame.
+      expect("no sheet label", IO.iodata_to_binary(DemoEx.sheet_label(:none, 0)), "missing"),
+      expect("sheet label", IO.iodata_to_binary(DemoEx.sheet_label(sheet, 0)), "diamond (hold A)"),
+      expect("sheet label with A", IO.iodata_to_binary(DemoEx.sheet_label(sheet, 1)), "ring"),
+      # The path :ctr.load_spritesheet/1 is called with is an Elixir string;
+      # the NIF takes it as chardata, so it has to arrive as a binary.
+      expect("the sheet path is a binary", is_binary("romfs:/sprites.t3x"), true),
+      expect("the sheet path survives iodata folding",
+        IO.iodata_to_binary(["romfs:/", "sprites.t3x"]), "romfs:/sprites.t3x"),
+      expect("a handle is an integer", is_integer(sheet), true)
     ]
   end
 end

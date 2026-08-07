@@ -1,12 +1,13 @@
 %% Host unit tests for the demo's pure movement maths.
 %%
-%% The demo runs on a 3DS, but move/5, axis/1, cpad_dirs/1, touch_pos/1 and
-%% touch_label/1 touch no NIFs, so a made-up stick deflection or finger can be
-%% checked here. That matters most where two coordinate spaces disagree: the
-%% Circle Pad reads positive upwards while the screen counts downwards, and a
-%% touch arrives in the bottom screen's 320-wide space while the square lives on
-%% the 400-wide top screen. Neither inversion nor scale would be caught by
-%% anything short of hardware.
+%% The demo runs on a 3DS, but move/5, axis/1, cpad_dirs/1, touch_pos/1,
+%% touch_label/1, sprite_pos/1 and sprite_index/1 touch no NIFs, so a made-up
+%% stick deflection or finger can be checked here. That matters most where two
+%% coordinate spaces disagree: the Circle Pad reads positive upwards while the
+%% screen counts downwards, a touch arrives in the bottom screen's 320-wide
+%% space while the square lives on the 400-wide top screen, and the sprite is
+%% wider than the square whose position it follows. None of those would be
+%% caught by anything short of hardware.
 %%
 %% Run with tools/test_host.sh (which compiles demo.erl with -DTEST).
 %%
@@ -16,6 +17,7 @@
 -module(demo_tests).
 -export([run/0]).
 
+-define(KEY_A, 1).
 -define(KEY_TOUCH, 16#00100000).
 -define(KEY_DRIGHT, 16).
 -define(KEY_DLEFT, 32).
@@ -33,11 +35,23 @@
 -define(NO_PAD, {0, 0}).
 -define(NO_TOUCH, none).
 
+%% The sprite is 32 across against the square's 24, so it sits 4px up and left of
+%% the tracked position and its own travel stops 8px earlier on each axis.
+-define(SPRITE_MAX_X, 368).
+-define(SPRITE_MAX_Y, 208).
+
+%% Any live handle will do: sprite_pos/1 and sheet_label/2 only distinguish
+%% `none' from "something". The value is one the platform layer could really
+%% mint -- generation 1, slot 0 -- rather than a bare 1, so the test does not
+%% quietly encode an assumption that handles are small.
+-define(SHEET, 16).
+
 run() ->
     Results =
         axis_tests() ++ analog_move_tests() ++ dpad_move_tests() ++
             clamp_tests() ++ cpad_dirs_tests() ++ touch_pos_tests() ++
-            touch_move_tests() ++ touch_label_tests(),
+            touch_move_tests() ++ touch_label_tests() ++
+            sprite_pos_tests() ++ sprite_index_tests() ++ sheet_label_tests(),
     Failures = [F || {fail, _, _, _} = F <- Results],
     lists:foreach(
         fun({fail, What, Got, Want}) ->
@@ -197,6 +211,60 @@ cpad_dirs_tests() ->
         expect("cpad diagonal", flat(demo:cpad_dirs(?KEY_CPAD_UP bor ?KEY_CPAD_LEFT)), "up left "),
         %% A plain button must not be read as a stick direction.
         expect("d-pad up is not a cpad direction", flat(demo:cpad_dirs(?KEY_DUP)), "-")
+    ].
+
+%% Where the 32px sprite goes for a given 24px square position. The two sizes
+%% differ, so an implementation that just drew the sprite at {X, Y} would look
+%% almost right on hardware and be 4px out -- and would hang off the right and
+%% bottom edges at the extremes, which is the part these pin.
+sprite_pos_tests() ->
+    [
+        expect("sprite centred on the square", demo:sprite_pos({100, 100}), {96, 96}),
+        expect("sprite at the origin does not go negative", demo:sprite_pos({0, 0}), {0, 0}),
+        %% The offset is -4, so x=4 is the first position that is not clamped.
+        expect("sprite just inside the left edge", demo:sprite_pos({4, 4}), {0, 0}),
+        expect("sprite one pixel further in", demo:sprite_pos({5, 5}), {1, 1}),
+        %% The square's own limit is 376,216; the sprite's is 8px less on each
+        %% axis, so at the square's far corner the sprite has to be held back.
+        expect("sprite clamped at the far corner",
+            demo:sprite_pos({?MAX_X, ?MAX_Y}), {?SPRITE_MAX_X, ?SPRITE_MAX_Y}),
+        expect("sprite clamped on x alone",
+            demo:sprite_pos({?MAX_X, 100}), {?SPRITE_MAX_X, 96}),
+        expect("sprite clamped on y alone",
+            demo:sprite_pos({100, ?MAX_Y}), {96, ?SPRITE_MAX_Y}),
+        %% The last position where neither axis is clamped.
+        expect("sprite just inside the far corner",
+            demo:sprite_pos({372, 212}), {368, 208}),
+        %% Axes must not be swapped: 208 is a legal y and 368 is not.
+        expect("sprite axes are not swapped", demo:sprite_pos({208, 208}), {204, 204})
+    ].
+
+%% Which sprite of the sheet the A button selects. Index 0 and index 1 are two
+%% different images in assets/sprites.t3s, and the platform layer bounds-checks
+%% the value, so a wrong one is a badarg rather than a wrong picture.
+sprite_index_tests() ->
+    [
+        expect("no keys picks the first sprite", demo:sprite_index(0), 0),
+        expect("A picks the second sprite", demo:sprite_index(?KEY_A), 1),
+        expect("A plus another key still picks the second",
+            demo:sprite_index(?KEY_A bor ?KEY_DUP), 1),
+        %% A d-pad direction must not be read as the A button.
+        expect("d-pad up is not A", demo:sprite_index(?KEY_DUP), 0),
+        %% Nor must a Circle Pad bit, which is where masking mistakes show up.
+        expect("cpad down is not A", demo:sprite_index(?KEY_CPAD_DOWN), 0),
+        expect("every key at once includes A", demo:sprite_index(16#FFFFFFFF), 1)
+    ].
+
+%% The HUD's sheet line, which is the only readout saying whether the texture
+%% loaded at all -- on hardware it is how a missing asset is told from a black
+%% sprite.
+sheet_label_tests() ->
+    [
+        expect("no sheet", flat(demo:sheet_label(none, 0)), "missing"),
+        expect("no sheet, A held", flat(demo:sheet_label(none, ?KEY_A)), "missing"),
+        expect("sheet loaded, first sprite",
+            flat(demo:sheet_label(?SHEET, 0)), "diamond (hold A)"),
+        expect("sheet loaded, A held", flat(demo:sheet_label(?SHEET, ?KEY_A)), "ring")
     ].
 
 flat(IoData) ->

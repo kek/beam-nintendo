@@ -19,4 +19,13 @@ const struct Nif *platform_nifs_get_nif(const char *nifname);
  */
 void ctr_text_free(void);
 
+/**
+ * @brief Free every sprite sheet ctr:load_spritesheet/1 still holds.
+ *
+ * A no-op unless a sheet was loaded and not freed. Must run after the VM has
+ * stopped -- so no Erlang term can name a sheet any more -- and before
+ * C2D_Fini().
+ */
+void ctr_sheets_free(void);
+
 #endif

@@ -19,6 +19,7 @@ modeled on AtomVM's rp2040 (Raspberry Pi Pico) port.
 | **M4** text + analog | citro2d text on the top screen, Circle Pad as input | ✅ builds |
 | **M5** Elixir | `exavmlib` is packed and a compiled `.ex` drives the `:ctr` NIFs | ✅ builds |
 | **M6** touch | the bottom screen's touch panel reaches Erlang as a point | ✅ builds |
+| **M7** sprites | PNG → `tex3ds` → RomFS, and citro2d draws a textured sprite | ✅ builds |
 
 **M1 confirmed on hardware.** `hello` runs on a real 3DS. **M2** initially
 crashed with `error:undef` because only the app `.beam` was packed and AtomVM
@@ -33,20 +34,25 @@ loaded lazily from the pack.
 src/platforms/ctr/          the port (kept out of the pristine submodule)
   src/main.c                libctru init, RomFS app.avm loader, run start/0
   src/lib/sys.c             sys.h contract: single-core, ARM11-tick time, loader
-  src/lib/platform_nifs.c   the :ctr module (input, vblank, citro2d shapes+text)
+  src/lib/platform_nifs.c   the :ctr module (input, vblank, citro2d shapes,
+                            text and sprites)
   src/lib/ctr_convert.c     pure value conversions (key bitmask, colour packing,
-                            touch point)
+                            touch point) and the sprite-sheet handle table
   src/lib/ctr_sys.h         port/NIF registries, EventListener
   src/lib/platform_defaultatoms.c
+assets/                     sprite source art + the tex3ds atlas description
 apps/hello/hello.erl        M1 smoke test
 apps/demo/demo.erl          interactive demo (Circle Pad/D-pad/touch move a
-                            labelled square; START=quit)
+                            labelled sprite; A swaps it; START=quit)
 apps/demo_ex/DemoEx.ex      the same demo in Elixir, on the same :ctr NIFs
 test/host/                  host unit tests for the pure logic
 test/avm/                   the demos' Erlang and Elixir run under AtomVM on
                             the host
-tools/build.sh              compile -> pack app.avm -> embed -> build .3dsx
+tools/build.sh              compile -> pack app.avm -> convert assets -> embed
+                            -> build .3dsx -> verify the RomFS payload
 tools/toolchain.sh          resolves the pinned erlc and (optional) elixirc
+tools/make_assets.py        regenerate the placeholder sprite PNGs
+tools/check_romfs.py        assert a staged RomFS file really is in the .3dsx
 tools/test_host.sh          run the host unit tests (no devkitPro, no 3DS)
 tools/test_avm.sh           run both demos' code under a host AtomVM
 third_party/AtomVM          upstream AtomVM (submodule, pinned v0.6.6)
@@ -147,6 +153,9 @@ interpolated string can be passed to it directly, as can an iolist.
      `ctr:draw_rect/5` (x,y,w,h,rgb), `ctr:draw_circle/4` (x,y,r,rgb),
      `ctr:draw_text/5` (x,y,scale,rgb,iodata — scale 1.0 is the system font's
      native 30px), `ctr:frame_end/0` (present, waits for vblank).
+   - sprites: `ctr:load_spritesheet/1` (`{ok, Sheet} | {error, enoent | emfile}`),
+     `ctr:sheet_count/1`, `ctr:draw_sprite/4` (sheet, index, x, y — top-left
+     corner), `ctr:free_spritesheet/1`. See **Sprites** below.
    - `ctr:wait_vblank/0` for text-only apps; console output uses `io:format`.
 
    `keys_down/0` and `keys_held/0` no longer mask to `0xFFFF`, so `KEY_CPAD_*`
@@ -163,11 +172,51 @@ interpolated string can be passed to it directly, as can an iolist.
    draw it on the top screen with `ctr:draw_text/5`; `apps/demo` does exactly
    that.
 
+## Sprites
+
+```erlang
+{ok, Sheet} = ctr:load_spritesheet("romfs:/sprites.t3x"),
+ctr:frame_begin(16#101828),
+ctr:draw_sprite(Sheet, 0, X, Y),      % top-left corner, per frame
+ctr:frame_end(),
+ctr:free_spritesheet(Sheet).
+```
+
+Art lives in `assets/` as PNGs plus a `tex3ds` atlas description; `tools/build.sh`
+step 4 converts it to `src/platforms/ctr/romfs/sprites.t3x`, which ships in the
+`.3dsx` alongside `app.avm`. See `assets/README.md` for the `.t3s` format and
+its lack of a comment syntax.
+
+`Sheet` is an **opaque integer handle, not a pointer.** This is the first `:ctr`
+call that hands Erlang something with a lifetime, and Erlang is an untyped
+caller: any integer it passes back is arbitrary input as far as C is concerned.
+Handing out the `C2D_SpriteSheet` pointer would turn a stale or invented handle
+into a use-after-free — on hardware, silently. So sheets live in a fixed table
+in the platform layer and the handle encodes `(generation << 4) | slot`:
+
+- **A freed handle is dead immediately.** `free_spritesheet/1` clears the slot,
+  so every copy Erlang still holds stops resolving.
+- **A reused slot does not revive it.** The generation counter is what makes a
+  stale handle distinguishable from a live one at the same slot; without it,
+  free-then-load would silently resolve the old handle to a *different* sheet.
+- **A bad handle or an out-of-range index raises `badarg`**, never a
+  dereference. `C2D_SpriteSheetGetImage` does no range checking of its own, so
+  the table's bounds check is the only one there is.
+- **Dropping a handle without freeing it leaks a slot,** not memory without
+  limit: there are `CTR_SHEET_SLOTS` (8) of them, a ninth load returns
+  `{error, emfile}`, and everything still held is freed at shutdown.
+
+The whole validity decision is integer arithmetic in `ctr_convert.c` with no
+libctru in it, so it is unit-tested on the build machine — which matters more
+here than anywhere else in the port, because a lifetime bug is exactly the class
+of failure that a build cannot catch and no one can watch a 3DS screen for.
+
 ## Tests
 
 ```sh
-tools/test_host.sh     # pure C conversions + the demo's movement maths
-tools/test_avm.sh      # both demos' code under a real AtomVM (generic_unix)
+tools/test_host.sh          # pure C conversions, sprite handles, movement maths
+tools/test_avm.sh           # both demos' code under a real AtomVM (generic_unix)
+tools/make_assets.py --check  # the committed PNGs still match their generator
 ```
 
 Both run on the host, so they gate every change. `test_avm.sh` executes the apps'
