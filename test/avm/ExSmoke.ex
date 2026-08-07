@@ -1,0 +1,111 @@
+# Runs the Elixir demo's Elixir under a real AtomVM 0.6.6, on the host.
+#
+# The Erlang half of this suite (test/avm/avm_smoke.erl) proves the language
+# features the Erlang demo needs. This one has a second job on top of that: an
+# Elixir module is only as portable as the exavmlib subset it happens to call,
+# and elixirc will happily emit a call to something AtomVM's standard library
+# does not have. That failure is an error:undef at runtime -- invisible to the
+# cross-compiler, and on a 3DS visible only to whoever is holding it. Running
+# the real .beam against the real exavmlib is the only cheap way to see it.
+#
+# This is AtomVM's generic_unix platform: no :ctr NIFs, 64-bit rather than
+# 32-bit terms. Nothing here says anything about the screen.
+#
+# Run with tools/test_avm.sh.
+#
+# Copyright 2026 Karl Eklund
+#
+# SPDX-License-Identifier: Apache-2.0 OR LGPL-2.1-or-later
+defmodule ExSmoke do
+  import Bitwise
+
+  @key_a 1
+  @key_dup 64
+  @key_cpad_up 0x40000000
+  @key_cpad_right 0x10000000
+  @key_cpad_down 0x80000000
+
+  def start do
+    checks = keys_checks() ++ elixir_checks() ++ demo_checks()
+    failures = for {:fail, _, _, _} = f <- checks, do: f
+
+    Enum.each(failures, fn {:fail, what, got, want} ->
+      IO.puts("FAIL #{what}: got #{inspect(got)}, want #{inspect(want)}")
+    end)
+
+    case failures do
+      [] ->
+        IO.puts("AVM-EX-OK: #{length(checks)} checks passed")
+        :ok
+
+      _ ->
+        IO.puts("AVM-EX-FAILED: #{length(failures)} of #{length(checks)} checks")
+        :error
+    end
+  end
+
+  defp expect(what, got, want) do
+    if got === want, do: {:ok, what}, else: {:fail, what, got, want}
+  end
+
+  # The demo masks keys_held/0 with &&&, and those masks run past 2^27.
+  defp keys_checks do
+    held = @key_cpad_down ||| @key_cpad_right ||| @key_a
+
+    [
+      expect("cpad down bit survives band", held &&& @key_cpad_down, @key_cpad_down),
+      expect("cpad right bit survives band", held &&& @key_cpad_right, @key_cpad_right),
+      expect("button bit survives band", held &&& @key_a, @key_a),
+      expect("unset button reads zero", held &&& @key_dup, 0),
+      expect("bit 31 is positive", @key_cpad_down > 0, true),
+      expect("bit 31 value", @key_cpad_down, 2_147_483_648),
+      expect("every key at once", 0xFFFFFFFF &&& @key_cpad_down, @key_cpad_down)
+    ]
+  end
+
+  # The Elixir the demo leans on, each piece resolved out of exavmlib rather
+  # than out of the host's standard library.
+  defp elixir_checks do
+    [
+      # Interpolation is String.Chars, and the result is what draw_text/5 gets.
+      expect("interpolate integers", "square #{12}, #{-34}", "square 12, -34"),
+      expect("interpolate a large key mask", "#{@key_cpad_down}", "2147483648"),
+      expect("interpolated label is a binary", is_binary("cpad #{0}, #{0}"), true),
+      # draw_text/5 also takes an iolist, which is how cpad_dirs/1 arrives.
+      expect("iodata flattens", IO.iodata_to_binary(["held ", ["up ", "left "]]), "held up left "),
+      expect("comprehension filters", for(n <- [1, 2, 3], rem(n, 2) == 1, do: n), [1, 3]),
+      expect("div truncates", div(544, 136), 4),
+      # Float literals reach the VM: draw_text/5 is called with 0.5 and 0.4.
+      expect("float literal is a float", is_float(0.5), true),
+      expect("float arithmetic", 0.5 * 2, 1.0),
+      expect("enum map", Enum.map([1, 2], fn n -> n * 2 end), [2, 4])
+    ]
+  end
+
+  # The Elixir demo's own maths, executed by AtomVM rather than by OTP. The port
+  # has to agree with apps/demo/demo.erl, Y inversion included.
+  defp demo_checks do
+    [
+      expect("axis at full deflection", DemoEx.axis(156), 4),
+      expect("axis inside deadzone", DemoEx.axis(10), 0),
+      expect("axis negative", DemoEx.axis(-156), -4),
+      expect("axis just past deadzone still moves", DemoEx.axis(21), 1),
+      expect("axis over-deflection is capped", DemoEx.axis(200), 4),
+      expect("pad up moves up the screen", DemoEx.move(100, 100, 0, {0, 156}), {100, 96}),
+      expect("pad down moves down the screen", DemoEx.move(100, 100, 0, {0, -156}), {100, 104}),
+      expect("pad right moves right", DemoEx.move(100, 100, 0, {156, 0}), {104, 100}),
+      expect("d-pad still works", DemoEx.move(100, 100, @key_dup, {0, 0}), {100, 97}),
+      expect("stick overrides an opposing d-pad", DemoEx.move(100, 100, 32, {156, 0}), {104, 100}),
+      expect("clamped at the top edge", DemoEx.move(0, 0, @key_dup, {0, 0}), {0, 0}),
+      expect("clamped at the bottom right", DemoEx.move(376, 216, 0, {156, -156}), {376, 216}),
+      expect(
+        "cpad_dirs on a big mask",
+        IO.iodata_to_binary(DemoEx.cpad_dirs(@key_cpad_down ||| @key_cpad_right)),
+        "down right "
+      ),
+      expect("cpad_dirs single", IO.iodata_to_binary(DemoEx.cpad_dirs(@key_cpad_up)), "up "),
+      expect("cpad_dirs at rest", IO.iodata_to_binary(DemoEx.cpad_dirs(0)), "-"),
+      expect("d-pad up is not a cpad direction", IO.iodata_to_binary(DemoEx.cpad_dirs(@key_dup)), "-")
+    ]
+  end
+end
