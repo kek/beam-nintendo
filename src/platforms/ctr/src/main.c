@@ -26,6 +26,7 @@
 #include <sys.h>
 
 #include "ctr_sys.h"
+#include "platform_nifs.h"
 
 #define APP_AVM_PATH "romfs:/app.avm"
 
@@ -135,6 +136,7 @@ int main(int argc, char *argv[])
 
     wait_for_exit();
 
+    ctr_text_free();
     C2D_Fini();
     C3D_Fini();
     gfxExit();

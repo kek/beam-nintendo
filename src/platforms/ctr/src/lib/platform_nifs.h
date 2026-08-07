@@ -12,4 +12,11 @@
 
 const struct Nif *platform_nifs_get_nif(const char *nifname);
 
+/**
+ * @brief Release the citro2d text buffer owned by the :ctr NIFs.
+ *
+ * A no-op unless ctr:draw_text/5 was called. Must run before C2D_Fini().
+ */
+void ctr_text_free(void);
+
 #endif

@@ -7,6 +7,7 @@
 cmake_minimum_required(VERSION 3.13)
 
 set(HEADER_FILES
+    ctr_convert.h
     ctr_sys.h
     platform_nifs.h
     platform_defaultatoms.h
@@ -14,6 +15,7 @@ set(HEADER_FILES
 
 set(SOURCE_FILES
     sys.c
+    ctr_convert.c
     platform_nifs.c
     platform_defaultatoms.c
 )
