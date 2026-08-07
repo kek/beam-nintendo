@@ -21,7 +21,8 @@
 -define(KEY_CPAD_DOWN, 16#80000000).
 
 start() ->
-    Checks = keys_checks() ++ format_checks() ++ demo_checks() ++ touch_checks(),
+    Checks = keys_checks() ++ format_checks() ++ demo_checks() ++ touch_checks() ++
+        sprite_checks(),
     Failures = [F || {fail, _, _, _} = F <- Checks],
     lists:foreach(
         fun({fail, What, Got, Want}) ->
@@ -106,4 +107,37 @@ touch_checks() ->
         %% The HUD line, built the way render/5 builds it.
         expect("touch label", lists:flatten(demo:touch_label({12, 34})), "12, 34"),
         expect("touch label at rest", lists:flatten(demo:touch_label(none)), "-")
+    ].
+
+%% The sprite maths and the sheet-handle dispatch, run by AtomVM.
+%%
+%% There are no :ctr NIFs here, so nothing is loaded and nothing is drawn. What
+%% this does exercise is the shape the demo asks the VM for every frame once a
+%% sheet is in play: a clause head that selects on `none' versus an integer
+%% handle -- the same two-clause pattern ctr:touch/0 needs, but with an integer
+%% rather than a tuple on the other side -- and a div by 2 of a *negative*
+%% number, which is how the 32px sprite is centred on the 24px square. AtomVM's
+%% div truncates toward zero like OTP's; if it did not, the sprite would sit a
+%% pixel off and only a 3DS would say so.
+sprite_checks() ->
+    Sheet = 16,
+    [
+        expect("sprite centred on the square", demo:sprite_pos({100, 100}), {96, 96}),
+        expect("negative offset does not go off the left edge", demo:sprite_pos({0, 0}), {0, 0}),
+        expect("sprite clamped at the far corner", demo:sprite_pos({376, 216}), {368, 208}),
+        %% div/2 of a negative number, isolated from the clamps around it.
+        expect("div of a negative rounds toward zero", (24 - 32) div 2, -4),
+        expect("no keys picks the first sprite", demo:sprite_index(0), 0),
+        expect("A picks the second sprite", demo:sprite_index(1), 1),
+        %% band against a mask well past 2^27 must not be read as the A bit.
+        expect("cpad down is not A", demo:sprite_index(?KEY_CPAD_DOWN), 0),
+        %% Clause selection on an atom versus an integer, which is how the demo
+        %% decides between a sprite and the fallback square each frame.
+        expect("no sheet label", lists:flatten(demo:sheet_label(none, 0)), "missing"),
+        expect("sheet label", lists:flatten(demo:sheet_label(Sheet, 0)), "diamond (hold A)"),
+        expect("sheet label with A", lists:flatten(demo:sheet_label(Sheet, 1)), "ring"),
+        %% A handle is an integer the app carries around and hands back; make
+        %% sure the VM treats it as one rather than as something opaque.
+        expect("a handle is an integer", is_integer(Sheet), true),
+        expect("a handle survives being carried", element(1, {Sheet, ignored}), 16)
     ].

@@ -4,3 +4,4 @@ build/
 *.elf
 *.smdh
 *.avm
+*.t3x

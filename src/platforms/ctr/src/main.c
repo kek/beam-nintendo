@@ -136,7 +136,10 @@ int main(int argc, char *argv[])
 
     wait_for_exit();
 
+    // Both release citro2d objects the NIFs own, so they run after the VM has
+    // stopped (nothing can name a sheet any more) and before C2D_Fini().
     ctr_text_free();
+    ctr_sheets_free();
     C2D_Fini();
     C3D_Fini();
     gfxExit();

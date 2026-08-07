@@ -189,6 +189,295 @@ static void test_rgb_packing(void)
     expect_u32("ignores bits above 24", ctr_rgb888_to_abgr8888(0xAB68B0D8), 0xFFD8B068);
 }
 
+// --- sprite sheet handles ----------------------------------------------------
+//
+// This is the part of the port with a lifetime, and the only part where getting
+// it wrong is a use-after-free on hardware nothing on the build machine can
+// watch. So the whole validity decision was written as integer arithmetic over
+// a table (ctr_convert.c) with the citro2d calls left in platform_nifs.c, and
+// every path a wrong handle can take is pinned below.
+
+static void expect_bool(const char *what, bool got, bool want)
+{
+    checks++;
+    if (got != want) {
+        failures++;
+        printf("FAIL %s: got %d, want %d\n", what, (int) got, (int) want);
+    }
+}
+
+static void expect_ptr(const char *what, const void *got, const void *want)
+{
+    checks++;
+    if (got != want) {
+        failures++;
+        printf("FAIL %s: got %p, want %p\n", what, got, want);
+    }
+}
+
+// Stand-ins for C2D_SpriteSheet. The table only ever compares and returns them,
+// so their addresses are all that matters -- which is exactly why the lifetime
+// logic can be tested without citro2d.
+static int sheet_a;
+static int sheet_b;
+static int sheet_c;
+
+static void test_sheet_insert_and_lookup(void)
+{
+    CtrSheetTable table;
+    ctr_sheet_table_init(&table);
+
+    expect_ptr("lookup in an empty table", ctr_sheet_lookup(&table, 16, NULL), NULL);
+
+    int64_t a = ctr_sheet_insert(&table, &sheet_a, 2);
+    int64_t b = ctr_sheet_insert(&table, &sheet_b, 5);
+    checks++;
+    if (a == CTR_SHEET_NO_HANDLE || b == CTR_SHEET_NO_HANDLE) {
+        failures++;
+        printf("FAIL insert into an empty table failed\n");
+        return;
+    }
+    checks++;
+    if (a == b) {
+        failures++;
+        printf("FAIL two sheets got the same handle (%" PRId64 ")\n", a);
+    }
+    checks++;
+    if (a <= 0 || b <= 0) {
+        failures++;
+        printf("FAIL a handle must be positive: %" PRId64 ", %" PRId64 "\n", a, b);
+    }
+
+    uint32_t count = 0;
+    expect_ptr("lookup a", ctr_sheet_lookup(&table, a, &count), &sheet_a);
+    expect_i64("image count of a", count, 2);
+    expect_ptr("lookup b", ctr_sheet_lookup(&table, b, &count), &sheet_b);
+    expect_i64("image count of b", count, 5);
+
+    // Loading the same file twice is deliberately two sheets, not one shared
+    // one: this layer cannot know whether the caller wanted a second copy.
+    int64_t again = ctr_sheet_insert(&table, &sheet_a, 2);
+    checks++;
+    if (again == a) {
+        failures++;
+        printf("FAIL loading the same sheet twice reused the handle\n");
+    }
+    expect_ptr("both handles to the same pointer resolve", ctr_sheet_lookup(&table, again, NULL),
+        &sheet_a);
+    expect_ptr("the first handle still resolves", ctr_sheet_lookup(&table, a, NULL), &sheet_a);
+}
+
+static void test_sheet_rejects_handles_it_never_minted(void)
+{
+    CtrSheetTable table;
+    ctr_sheet_table_init(&table);
+    int64_t a = ctr_sheet_insert(&table, &sheet_a, 4);
+
+    // Zero is the value an uninitialised or defaulted Erlang variable is most
+    // likely to hold, so it must never be live. Generations start at 1, so the
+    // smallest handle the table can mint is 1 << CTR_SHEET_SLOT_BITS.
+    expect_ptr("handle 0", ctr_sheet_lookup(&table, 0, NULL), NULL);
+    expect_ptr("negative handle", ctr_sheet_lookup(&table, -1, NULL), NULL);
+    expect_ptr("very negative handle", ctr_sheet_lookup(&table, -123456789, NULL), NULL);
+    expect_ptr("handle past the encodable range",
+        ctr_sheet_lookup(&table, CTR_SHEET_HANDLE_MAX + 1, NULL), NULL);
+    expect_ptr("enormous handle", ctr_sheet_lookup(&table, 0x7FFFFFFFFFFFFFFFLL, NULL), NULL);
+
+    // A handle naming a slot that exists but is free.
+    expect_ptr("right generation, empty slot",
+        ctr_sheet_lookup(&table, (a & ~CTR_SHEET_SLOT_MASK) | 3, NULL), NULL);
+    // A handle naming a slot index the table does not have. CTR_SHEET_SLOTS is
+    // 8 and the field holds 16 values, so slot 8..15 are encodable but invalid.
+    expect_ptr("slot index past the table",
+        ctr_sheet_lookup(&table, (a & ~CTR_SHEET_SLOT_MASK) | (CTR_SHEET_SLOTS + 1), NULL), NULL);
+    // The right slot with the wrong generation: this is the check that a plain
+    // integer table without generations would not have.
+    expect_ptr("right slot, wrong generation",
+        ctr_sheet_lookup(&table, a + (1 << CTR_SHEET_SLOT_BITS), NULL), NULL);
+    // And the one that is right must still work, or the checks above prove
+    // nothing.
+    expect_ptr("the live handle still resolves", ctr_sheet_lookup(&table, a, NULL), &sheet_a);
+}
+
+static void test_sheet_freed_handle_dies(void)
+{
+    CtrSheetTable table;
+    ctr_sheet_table_init(&table);
+    int64_t a = ctr_sheet_insert(&table, &sheet_a, 3);
+
+    expect_ptr("take returns the sheet to free", ctr_sheet_take(&table, a), &sheet_a);
+    // The handle Erlang still holds is now dead. This is the use-after-free.
+    expect_ptr("a freed handle no longer resolves", ctr_sheet_lookup(&table, a, NULL), NULL);
+    expect_bool("a freed handle cannot draw",
+        ctr_sheet_image(&table, a, 0, &(void *){ NULL }, &(uint32_t){ 0 }), false);
+    // Freeing twice is a no-op that reports itself, so the NIF can raise badarg
+    // rather than hand the same pointer to C2D_SpriteSheetFree twice.
+    expect_ptr("double free returns nothing", ctr_sheet_take(&table, a), NULL);
+}
+
+static void test_sheet_reused_slot_kills_the_old_handle(void)
+{
+    CtrSheetTable table;
+    ctr_sheet_table_init(&table);
+
+    // Fill the table, then free one -- so the next insert is forced into the
+    // slot that was just released. Without a generation counter the old handle
+    // would come back to life pointing at a *different* sheet, which is worse
+    // than a dangling pointer because it fails silently.
+    int64_t handles[CTR_SHEET_SLOTS];
+    for (int i = 0; i < CTR_SHEET_SLOTS; i++) {
+        handles[i] = ctr_sheet_insert(&table, &sheet_a, 1);
+    }
+    int64_t freed = handles[3];
+    expect_ptr("freed the middle slot", ctr_sheet_take(&table, freed), &sheet_a);
+
+    int64_t reused = ctr_sheet_insert(&table, &sheet_b, 7);
+    expect_i64("the new sheet took the freed slot",
+        reused & CTR_SHEET_SLOT_MASK, freed & CTR_SHEET_SLOT_MASK);
+    checks++;
+    if (reused == freed) {
+        failures++;
+        printf("FAIL a reused slot minted the same handle as the sheet it replaced\n");
+    }
+    expect_ptr("the old handle does not resolve to the new sheet",
+        ctr_sheet_lookup(&table, freed, NULL), NULL);
+    expect_ptr("the new handle resolves to the new sheet",
+        ctr_sheet_lookup(&table, reused, NULL), &sheet_b);
+    // The untouched slots are unaffected by all of this.
+    expect_ptr("a neighbouring handle is unaffected", ctr_sheet_lookup(&table, handles[2], NULL),
+        &sheet_a);
+}
+
+static void test_sheet_table_full(void)
+{
+    CtrSheetTable table;
+    ctr_sheet_table_init(&table);
+    for (int i = 0; i < CTR_SHEET_SLOTS; i++) {
+        checks++;
+        if (ctr_sheet_insert(&table, &sheet_a, 1) == CTR_SHEET_NO_HANDLE) {
+            failures++;
+            printf("FAIL insert %d of %d failed\n", i + 1, CTR_SHEET_SLOTS);
+        }
+    }
+    // One past the end reports failure rather than overwriting a live sheet.
+    expect_i64("insert into a full table", ctr_sheet_insert(&table, &sheet_c, 1),
+        CTR_SHEET_NO_HANDLE);
+    expect_ptr("the sheet refused by a full table was never stored",
+        ctr_sheet_lookup(&table, ((int64_t) CTR_SHEET_SLOTS + 1) << CTR_SHEET_SLOT_BITS, NULL),
+        NULL);
+    // A NULL sheet -- what a failed C2D_SpriteSheetLoad returns -- must never
+    // become a handle, or draw_sprite would dereference it.
+    ctr_sheet_table_init(&table);
+    expect_i64("insert NULL", ctr_sheet_insert(&table, NULL, 4), CTR_SHEET_NO_HANDLE);
+    expect_ptr("a NULL sheet took no slot", ctr_sheet_lookup(&table, 16, NULL), NULL);
+}
+
+static void expect_image(const char *what, const CtrSheetTable *table, int64_t handle,
+    int64_t index, bool want_ok, const void *want_sheet, uint32_t want_index)
+{
+    // Poison both outputs: a false return must leave them alone.
+    void *sheet = &sheet_c;
+    uint32_t out = 0xDEADBEEFu;
+    bool ok = ctr_sheet_image(table, handle, index, &sheet, &out);
+    checks++;
+    if (ok != want_ok) {
+        failures++;
+        printf("FAIL %s: ok %d, want %d\n", what, (int) ok, (int) want_ok);
+        return;
+    }
+    if (!want_ok) {
+        expect_ptr("... outputs untouched on failure", sheet, &sheet_c);
+        return;
+    }
+    expect_ptr(what, sheet, want_sheet);
+    expect_i64(what, out, want_index);
+}
+
+static void test_sheet_index_bounds(void)
+{
+    CtrSheetTable table;
+    ctr_sheet_table_init(&table);
+    int64_t three = ctr_sheet_insert(&table, &sheet_a, 3);
+    int64_t empty = ctr_sheet_insert(&table, &sheet_b, 0);
+
+    // C2D_SpriteSheetGetImage does no range checking of its own, so these are
+    // the only bounds there are.
+    expect_image("first image", &table, three, 0, true, &sheet_a, 0);
+    expect_image("last image", &table, three, 2, true, &sheet_a, 2);
+    expect_image("one past the last image", &table, three, 3, false, NULL, 0);
+    expect_image("far past the last image", &table, three, 1000, false, NULL, 0);
+    // A negative index must be rejected as negative, not wrapped into a huge
+    // unsigned one -- the comparison is done in int64 for exactly this reason.
+    expect_image("negative index", &table, three, -1, false, NULL, 0);
+    expect_image("hugely negative index", &table, three, -2147483648LL, false, NULL, 0);
+    expect_image("index past 32 bits", &table, three, 4294967296LL, false, NULL, 0);
+    // A sheet with no images has no valid index at all.
+    expect_image("index 0 of an empty sheet", &table, empty, 0, false, NULL, 0);
+    // Bounds are per sheet, not shared: index 2 is fine for one and not the other.
+    expect_image("index 2 of the three-image sheet", &table, three, 2, true, &sheet_a, 2);
+    expect_image("index 2 of the empty sheet", &table, empty, 2, false, NULL, 0);
+}
+
+static void test_sheet_handle_fits_an_immediate(void)
+{
+    // Handles are returned with term_from_int, so they have to stay inside
+    // AtomVM's 32-bit immediate range (AVM_INT_MAX >> 4). ctr_convert.c
+    // static-asserts the same bound; assert it at runtime too, on a handle from
+    // the highest generation the counter can reach.
+    const int64_t max_immediate = 0x07FFFFFF;
+    expect_bool("CTR_SHEET_HANDLE_MAX fits an immediate",
+        CTR_SHEET_HANDLE_MAX <= max_immediate, true);
+
+    CtrSheetTable table;
+    ctr_sheet_table_init(&table);
+    table.last_generation = CTR_SHEET_GENERATION_MAX - 1;
+    int64_t top = ctr_sheet_insert(&table, &sheet_a, 1);
+    expect_i64("the highest generation's handle",
+        top, (CTR_SHEET_GENERATION_MAX << CTR_SHEET_SLOT_BITS) | 0);
+    expect_bool("the highest handle fits an immediate", top <= max_immediate, true);
+    expect_ptr("and still resolves", ctr_sheet_lookup(&table, top, NULL), &sheet_a);
+}
+
+static void test_sheet_generation_wraps(void)
+{
+    CtrSheetTable table;
+    ctr_sheet_table_init(&table);
+    table.last_generation = CTR_SHEET_GENERATION_MAX;
+
+    int64_t wrapped = ctr_sheet_insert(&table, &sheet_a, 1);
+    // Wrapping to 1 rather than to 0 keeps handle 0 impossible, and keeps the
+    // handle inside the immediate range instead of refusing to load.
+    expect_i64("generation after the wrap", table.last_generation, 1);
+    expect_i64("the wrapped handle", wrapped, (1 << CTR_SHEET_SLOT_BITS) | 0);
+    expect_ptr("the wrapped handle resolves", ctr_sheet_lookup(&table, wrapped, NULL), &sheet_a);
+    checks++;
+    if (wrapped <= 0) {
+        failures++;
+        printf("FAIL a wrapped generation produced a non-positive handle\n");
+    }
+}
+
+static void test_sheet_take_slot_drains_the_table(void)
+{
+    // What ctr_sheets_free() does at shutdown: hand back everything still held,
+    // without needing the handles, and without freeing anything twice.
+    CtrSheetTable table;
+    ctr_sheet_table_init(&table);
+    int64_t a = ctr_sheet_insert(&table, &sheet_a, 1);
+    ctr_sheet_insert(&table, &sheet_b, 1);
+
+    expect_ptr("drain slot 0", ctr_sheet_take_slot(&table, 0), &sheet_a);
+    expect_ptr("drain slot 1", ctr_sheet_take_slot(&table, 1), &sheet_b);
+    expect_ptr("draining slot 0 again frees nothing", ctr_sheet_take_slot(&table, 0), NULL);
+    expect_ptr("draining an empty slot frees nothing", ctr_sheet_take_slot(&table, 5), NULL);
+    // Reading past the array would be the bug this guards.
+    expect_ptr("draining a slot the table does not have",
+        ctr_sheet_take_slot(&table, CTR_SHEET_SLOTS), NULL);
+    expect_ptr("draining a wildly out-of-range slot",
+        ctr_sheet_take_slot(&table, 0xFFFFFFFFu), NULL);
+    expect_ptr("a drained handle is dead", ctr_sheet_lookup(&table, a, NULL), NULL);
+}
+
 int main(void)
 {
     test_keys_value_keeps_buttons();
@@ -198,6 +487,15 @@ int main(void)
     test_touch_requires_key_touch();
     test_touch_is_in_bottom_screen_space();
     test_rgb_packing();
+    test_sheet_insert_and_lookup();
+    test_sheet_rejects_handles_it_never_minted();
+    test_sheet_freed_handle_dies();
+    test_sheet_reused_slot_kills_the_old_handle();
+    test_sheet_table_full();
+    test_sheet_index_bounds();
+    test_sheet_handle_fits_an_immediate();
+    test_sheet_generation_wraps();
+    test_sheet_take_slot_drains_the_table();
 
     if (failures == 0) {
         printf("ok: %d checks passed\n", checks);
