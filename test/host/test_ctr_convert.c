@@ -13,6 +13,7 @@
  */
 
 #include <inttypes.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 
@@ -116,6 +117,63 @@ static void test_keys_value_exceeds_immediate_range(void)
     }
 }
 
+static void expect_touch(const char *what, uint32_t keys, uint16_t px, uint16_t py,
+    bool want_touched, int32_t want_x, int32_t want_y)
+{
+    // Poison the outputs: a false return must leave them alone, and a true one
+    // must not leave a stale value behind either.
+    int32_t x = -999;
+    int32_t y = -999;
+    bool touched = ctr_touch_position(keys, px, py, &x, &y);
+    checks++;
+    if (touched != want_touched) {
+        failures++;
+        printf("FAIL %s: touched %d, want %d\n", what, (int) touched, (int) want_touched);
+        return;
+    }
+    if (!want_touched) {
+        return;
+    }
+    checks++;
+    if (x != want_x || y != want_y) {
+        failures++;
+        printf("FAIL %s: got (%" PRId32 ", %" PRId32 "), want (%" PRId32 ", %" PRId32 ")\n",
+            what, x, y, want_x, want_y);
+    }
+}
+
+static void test_touch_requires_key_touch(void)
+{
+    // The bit the host copy has to agree with libctru on; platform_nifs.c
+    // static-asserts the same equality against the real 3ds.h.
+    expect_u32("CTR_KEY_TOUCH is bit 20", CTR_KEY_TOUCH, KEY_TOUCH);
+
+    expect_touch("no keys at all", 0, 0, 0, false, 0, 0);
+    // The trap: libctru copies the touch position out of shared memory whether
+    // or not a finger is down, so a plausible-looking pair with KEY_TOUCH clear
+    // is a *stale* reading and must not be reported as a touch.
+    expect_touch("stale position without KEY_TOUCH", KEY_A, 160, 120, false, 0, 0);
+    expect_touch("other buttons held, screen untouched",
+        KEY_START | KEY_CPAD_DOWN, 42, 99, false, 0, 0);
+    // And the mirror image: KEY_TOUCH set is a touch even at the origin.
+    expect_touch("touch at the top-left corner", KEY_TOUCH, 0, 0, true, 0, 0);
+    expect_touch("touch with other keys held", KEY_TOUCH | KEY_A, 10, 20, true, 10, 20);
+}
+
+static void test_touch_is_in_bottom_screen_space(void)
+{
+    expect_touch("centre of the bottom screen", KEY_TOUCH, 160, 120, true, 160, 120);
+    expect_touch("bottom-right pixel", KEY_TOUCH, 319, 239, true, 319, 239);
+    // Both axes are clamped into the panel: a user-calibrated digitiser can read
+    // past the edge, and Erlang is promised a point on the 320x240 screen.
+    expect_touch("x past the right edge", KEY_TOUCH, 400, 100, true, 319, 100);
+    expect_touch("y past the bottom edge", KEY_TOUCH, 100, 260, true, 100, 239);
+    expect_touch("both axes past the edge", KEY_TOUCH, 5000, 5000, true, 319, 239);
+    // The axes must not be swapped -- 240 is a legal x but not a legal y, so a
+    // transposed implementation clamps this one and shows up.
+    expect_touch("x=240 is inside, y=200 is inside", KEY_TOUCH, 240, 200, true, 240, 200);
+}
+
 static void test_rgb_packing(void)
 {
     // citro2d wants ABGR8888; Erlang passes 0xRRGGBB.
@@ -137,6 +195,8 @@ int main(void)
     test_keys_value_reaches_circle_pad();
     test_keys_value_bit31_stays_positive();
     test_keys_value_exceeds_immediate_range();
+    test_touch_requires_key_touch();
+    test_touch_is_in_bottom_screen_space();
     test_rgb_packing();
 
     if (failures == 0) {

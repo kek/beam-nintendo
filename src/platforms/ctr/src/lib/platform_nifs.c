@@ -1,9 +1,10 @@
 /*
  * ctr platform NIFs for AtomVM.
  *
- * The :ctr module bridges Elixir/Erlang to the 3DS: input (buttons and Circle
- * Pad) and frame pacing (vblank), plus citro2d shapes and text on the top
- * screen. Console output already works via erlang:display/1 and io:format
+ * The :ctr module bridges Elixir/Erlang to the 3DS: input (buttons, Circle Pad
+ * and the bottom-screen touch panel) and frame pacing (vblank), plus citro2d
+ * shapes and text on the top screen. Console output already works via
+ * erlang:display/1 and io:format
  * (stdout is wired to the bottom-screen console in main.c).
  *
  * NIF names are "module:function/arity" strings resolved by
@@ -33,6 +34,15 @@
 
 // Top-screen render target, created in main.c.
 extern C3D_RenderTarget *ctr_gfx_top;
+
+// ctr_convert.h has to build on the host, where 3ds.h does not exist, so it
+// keeps its own copies of these. Pin them to libctru's here, where both are
+// visible: a drift would otherwise only show up as a NIF that never reports a
+// touch, on hardware. (The 3DS framebuffers are rotated, hence libctru's
+// "height" being the touch panel's width.)
+_Static_assert(CTR_KEY_TOUCH == KEY_TOUCH, "CTR_KEY_TOUCH must match libctru's KEY_TOUCH");
+_Static_assert(CTR_TOUCH_W == GSP_SCREEN_HEIGHT_BOTTOM, "bottom screen is 320 wide");
+_Static_assert(CTR_TOUCH_H == GSP_SCREEN_WIDTH, "bottom screen is 240 tall");
 
 // Colors are passed from Erlang as a 0xRRGGBB integer (fits an immediate);
 // alpha is forced opaque. The packing lives in ctr_convert.c so a host test can
@@ -108,6 +118,34 @@ static term nif_ctr_circle_pad(Context *ctx, int argc, term argv[])
     term pos = term_alloc_tuple(2, &ctx->heap);
     term_put_tuple_element(pos, 0, term_from_int(pad.dx));
     term_put_tuple_element(pos, 1, term_from_int(pad.dy));
+    return pos;
+}
+
+// ctr:touch/0 -> {X, Y} | none. Where the bottom screen is being touched, in
+// its own 320x240 space, or none when it is not. Reads the state latched by the
+// last ctr:scan_input/0, like the key and Circle Pad NIFs.
+//
+// The touched/not-touched decision and the clamp live in ctr_convert.c so a
+// host test can pin them; see ctr_touch_position() for why KEY_TOUCH rather
+// than the coordinates is what answers "is a finger down". Both axes fit an
+// immediate integer.
+static term nif_ctr_touch(Context *ctx, int argc, term argv[])
+{
+    UNUSED(argc);
+    UNUSED(argv);
+    touchPosition touch;
+    hidTouchRead(&touch);
+    int32_t x;
+    int32_t y;
+    if (!ctr_touch_position(hidKeysHeld(), touch.px, touch.py, &x, &y)) {
+        return NONE_ATOM;
+    }
+    if (UNLIKELY(memory_ensure_free_opt(ctx, TUPLE_SIZE(2), MEMORY_NO_SHRINK) != MEMORY_GC_OK)) {
+        RAISE_ERROR(OUT_OF_MEMORY_ATOM);
+    }
+    term pos = term_alloc_tuple(2, &ctx->heap);
+    term_put_tuple_element(pos, 0, term_from_int(x));
+    term_put_tuple_element(pos, 1, term_from_int(y));
     return pos;
 }
 
@@ -283,6 +321,9 @@ static const struct Nif ctr_keys_held_nif = {
 static const struct Nif ctr_circle_pad_nif = {
     .base.type = NIFFunctionType, .nif_ptr = nif_ctr_circle_pad
 };
+static const struct Nif ctr_touch_nif = {
+    .base.type = NIFFunctionType, .nif_ptr = nif_ctr_touch
+};
 static const struct Nif ctr_wait_vblank_nif = {
     .base.type = NIFFunctionType, .nif_ptr = nif_ctr_wait_vblank
 };
@@ -303,6 +344,9 @@ const struct Nif *platform_nifs_get_nif(const char *nifname)
     }
     if (strcmp("ctr:circle_pad/0", nifname) == 0) {
         return &ctr_circle_pad_nif;
+    }
+    if (strcmp("ctr:touch/0", nifname) == 0) {
+        return &ctr_touch_nif;
     }
     if (strcmp("ctr:wait_vblank/0", nifname) == 0) {
         return &ctr_wait_vblank_nif;

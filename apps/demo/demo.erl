@@ -1,23 +1,28 @@
 %% Graphics + input demo: move a square around the top screen and label it with
 %% text drawn on that same screen.
 %%
-%% The square follows the Circle Pad's true analog deflection (ctr:circle_pad/0)
-%% or the D-pad, and its coordinates are drawn on the top screen with citro2d
-%% text (ctr:draw_text/5) rather than printed to the bottom-screen console --
-%% which is the point of the text NIFs. A separate logger process still mirrors
-%% them to the console, so the console keeps working alongside citro2d text, and
-%% graphics + text + input + concurrency are all exercised at once.
+%% The square follows the Circle Pad's true analog deflection (ctr:circle_pad/0),
+%% the D-pad, or a finger on the bottom screen (ctr:touch/0), and its coordinates
+%% are drawn on the top screen with citro2d text (ctr:draw_text/5) rather than
+%% printed to the bottom-screen console -- which is the point of the text NIFs,
+%% and doubly so for touch: the console lives on the screen being touched, so a
+%% readout there would sit under the finger. A separate logger process still
+%% mirrors positions to that console, so the console keeps working alongside
+%% citro2d text, and graphics + text + input + concurrency are all exercised at
+%% once.
 %%
-%%   Circle Pad -> move the square (speed follows deflection)
-%%   D-pad      -> move the square (fixed speed)
-%%   START      -> quit
+%%   Circle Pad   -> move the square (speed follows deflection)
+%%   D-pad        -> move the square (fixed speed)
+%%   bottom screen-> jump the square to the touched point (absolute; wins)
+%%   START        -> quit
 -module(demo).
 -export([start/0]).
 
 %% The movement maths is pure, so it is unit-tested on the host, where a stick
-%% deflection can be made up. Compile with -DTEST; see test/host/demo_tests.erl.
+%% deflection or a touch can be made up. Compile with -DTEST; see
+%% test/host/demo_tests.erl.
 -ifdef(TEST).
--export([move/4, axis/1, cpad_dirs/1]).
+-export([move/5, axis/1, cpad_dirs/1, touch_pos/1, touch_label/1]).
 -endif.
 
 %% libctru HID bitmasks (3ds/services/hid.h). The KEY_CPAD_* bits sit at 28-31
@@ -32,9 +37,11 @@
 -define(KEY_CPAD_UP, 16#40000000).
 -define(KEY_CPAD_DOWN, 16#80000000).
 
-%% Top screen is 400x240.
+%% Top screen is 400x240; the bottom (touch) screen is 320x240, so a touch has
+%% to be stretched across the width but not the height.
 -define(TOP_W, 400).
 -define(TOP_H, 240).
+-define(BOT_W, 320).
 -define(SIZE, 24).
 -define(SPEED, 3).
 
@@ -56,7 +63,7 @@
 -define(LINE_H, 18).
 
 start() ->
-    io:format("Circle Pad or D-pad moves the square. START = quit~n"),
+    io:format("Circle Pad, D-pad or the touch screen moves the square. START = quit~n"),
     Logger = spawn(fun logger_loop/0),
     X0 = (?TOP_W - ?SIZE) div 2,
     Y0 = (?TOP_H - ?SIZE) div 2,
@@ -76,8 +83,9 @@ loop(X, Y, Logger) ->
                 false ->
                     %% Analog values reflect the same scan_input as the bitmasks.
                     Pad = ctr:circle_pad(),
-                    {X2, Y2} = move(X, Y, Held, Pad),
-                    render(X2, Y2, Held, Pad),
+                    Touch = ctr:touch(),
+                    {X2, Y2} = move(X, Y, Held, Pad, Touch),
+                    render(X2, Y2, Held, Pad, Touch),
                     case {X2, Y2} =/= {X, Y} of
                         true -> Logger ! {pos, X2, Y2};
                         false -> ok
@@ -86,17 +94,28 @@ loop(X, Y, Logger) ->
             end
     end.
 
-render(X, Y, Held, {Cx, Cy}) ->
+%% Everything goes on the top screen, touch readout included: the bottom screen
+%% is the one under the finger, and it is already the console's.
+render(X, Y, Held, {Cx, Cy}, Touch) ->
     ctr:frame_begin(?BG),
     ctr:draw_rect(X, Y, ?SIZE, ?SIZE, ?FG),
     ctr:draw_text(8, 8, ?TEXT_SCALE, ?INK, io_lib:format("square ~p, ~p", [X, Y])),
     ctr:draw_text(8, 8 + ?LINE_H, ?TEXT_SCALE, ?INK,
         io_lib:format("cpad ~p, ~p", [Cx, Cy])),
-    ctr:draw_text(8, 8 + 2 * ?LINE_H, ?TEXT_SCALE, ?INK_DIM,
+    ctr:draw_text(8, 8 + 2 * ?LINE_H, ?TEXT_SCALE, ?INK,
+        ["touch ", touch_label(Touch)]),
+    ctr:draw_text(8, 8 + 3 * ?LINE_H, ?TEXT_SCALE, ?INK_DIM,
         ["held ", cpad_dirs(Held)]),
     ctr:draw_text(8, ?TOP_H - 20, ?HINT_SCALE, ?INK_DIM,
-        "Circle Pad or D-pad to move, START to quit"),
+        "Circle Pad, D-pad or touch to move, START to quit"),
     ctr:frame_end().
+
+%% The touch readout, in the bottom screen's own coordinates -- what ctr:touch/0
+%% returned, not where the square ended up. Returns iodata, like cpad_dirs/1.
+touch_label(none) ->
+    "-";
+touch_label({Tx, Ty}) ->
+    io_lib:format("~p, ~p", [Tx, Ty]).
 
 %% The digital Circle Pad directions libctru derives from the stick. Printing
 %% them shows the widened key bitmask arriving intact, next to the analog pair.
@@ -112,8 +131,12 @@ cpad_dirs(Keys) ->
         Dirs -> Dirs
     end.
 
-%% The Circle Pad wins whenever it is out of its deadzone; otherwise the D-pad.
-move(X, Y, Keys, {Cx, Cy}) ->
+%% Touch beats everything: it names a place rather than a direction, so there is
+%% nothing sensible to blend it with. Otherwise the Circle Pad wins whenever it
+%% is out of its deadzone, and failing that the D-pad.
+move(_X, _Y, _Keys, _Pad, {Tx, Ty}) ->
+    touch_pos({Tx, Ty});
+move(X, Y, Keys, {Cx, Cy}, none) ->
     %% The pad's Y axis is positive upwards, the screen's is positive downwards.
     {Dx, Dy} =
         case {axis(Cx), axis(-Cy)} of
@@ -126,6 +149,15 @@ move(X, Y, Keys, {Cx, Cy}) ->
     X2 = clamp(X + Dx, 0, ?TOP_W - ?SIZE),
     Y2 = clamp(Y + Dy, 0, ?TOP_H - ?SIZE),
     {X2, Y2}.
+
+%% A point on the 320x240 bottom screen -> the top-left corner of the square on
+%% the 400x240 top screen. The widths differ, so X is scaled and Y is not; the
+%% square is then centred on the finger, and clamped so a touch at the very edge
+%% still leaves it fully on screen.
+touch_pos({Tx, Ty}) ->
+    X = clamp((Tx * ?TOP_W) div ?BOT_W - ?SIZE div 2, 0, ?TOP_W - ?SIZE),
+    Y = clamp(Ty - ?SIZE div 2, 0, ?TOP_H - ?SIZE),
+    {X, Y}.
 
 %% One Circle Pad axis -> pixels per frame, at least 1 once past the deadzone so
 %% a small deflection still moves.

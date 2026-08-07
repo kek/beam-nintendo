@@ -18,6 +18,7 @@ modeled on AtomVM's rp2040 (Raspberry Pi Pico) port.
 | **M3** graphics | citro2d drawing on the top screen (movable square) | ✅ builds |
 | **M4** text + analog | citro2d text on the top screen, Circle Pad as input | ✅ builds |
 | **M5** Elixir | `exavmlib` is packed and a compiled `.ex` drives the `:ctr` NIFs | ✅ builds |
+| **M6** touch | the bottom screen's touch panel reaches Erlang as a point | ✅ builds |
 
 **M1 confirmed on hardware.** `hello` runs on a real 3DS. **M2** initially
 crashed with `error:undef` because only the app `.beam` was packed and AtomVM
@@ -33,12 +34,13 @@ src/platforms/ctr/          the port (kept out of the pristine submodule)
   src/main.c                libctru init, RomFS app.avm loader, run start/0
   src/lib/sys.c             sys.h contract: single-core, ARM11-tick time, loader
   src/lib/platform_nifs.c   the :ctr module (input, vblank, citro2d shapes+text)
-  src/lib/ctr_convert.c     pure value conversions (key bitmask, colour packing)
+  src/lib/ctr_convert.c     pure value conversions (key bitmask, colour packing,
+                            touch point)
   src/lib/ctr_sys.h         port/NIF registries, EventListener
   src/lib/platform_defaultatoms.c
 apps/hello/hello.erl        M1 smoke test
-apps/demo/demo.erl          interactive demo (Circle Pad/D-pad move a labelled
-                            square; START=quit)
+apps/demo/demo.erl          interactive demo (Circle Pad/D-pad/touch move a
+                            labelled square; START=quit)
 apps/demo_ex/DemoEx.ex      the same demo in Elixir, on the same :ctr NIFs
 test/host/                  host unit tests for the pure logic
 test/avm/                   the demos' Erlang and Elixir run under AtomVM on
@@ -138,7 +140,8 @@ interpolated string can be passed to it directly, as can an iolist.
    - input: `ctr:main_loop/0`, `ctr:scan_input/0`, `ctr:keys_down/0`,
      `ctr:keys_held/0` (the full 32-bit bitmask from `3ds/services/hid.h`,
      `KEY_CPAD_*` included), `ctr:circle_pad/0` (`{DX, DY}`, roughly -156..156
-     per axis, DY positive **upwards**). All of them read the state latched by
+     per axis, DY positive **upwards**), `ctr:touch/0` (`{X, Y} | none`, in the
+     bottom screen's 320x240 space). All of them read the state latched by
      the last `ctr:scan_input/0`.
    - graphics (citro2d, top screen): `ctr:frame_begin/1` (clear to `0xRRGGBB`),
      `ctr:draw_rect/5` (x,y,w,h,rgb), `ctr:draw_circle/4` (x,y,r,rgb),
@@ -150,6 +153,15 @@ interpolated string can be passed to it directly, as can an iolist.
    (bits 28-31) reach Erlang; the value is boxed when it exceeds AtomVM's
    immediate-integer range. The `ctr:draw_text/5` glyph buffer is allocated once
    and cleared by `frame_begin/1`, so text can be redrawn every frame.
+
+   `ctr:touch/0` decides "is a finger down" from `KEY_TOUCH` alone, never from
+   the coordinates: libctru copies the touch position out of HID shared memory
+   whether or not the screen is being touched, so a released screen keeps
+   reporting the last point — and `(0, 0)` is the top-left corner, a legitimate
+   touch. Note that the panel is on the **bottom** screen, which is also where
+   the console prints, so an app that wants to see its own touch readout should
+   draw it on the top screen with `ctr:draw_text/5`; `apps/demo` does exactly
+   that.
 
 ## Tests
 

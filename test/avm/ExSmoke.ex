@@ -26,7 +26,7 @@ defmodule ExSmoke do
   @key_cpad_down 0x80000000
 
   def start do
-    checks = keys_checks() ++ elixir_checks() ++ demo_checks()
+    checks = keys_checks() ++ elixir_checks() ++ demo_checks() ++ touch_checks()
     failures = for {:fail, _, _, _} = f <- checks, do: f
 
     Enum.each(failures, fn {:fail, what, got, want} ->
@@ -91,13 +91,25 @@ defmodule ExSmoke do
       expect("axis negative", DemoEx.axis(-156), -4),
       expect("axis just past deadzone still moves", DemoEx.axis(21), 1),
       expect("axis over-deflection is capped", DemoEx.axis(200), 4),
-      expect("pad up moves up the screen", DemoEx.move(100, 100, 0, {0, 156}), {100, 96}),
-      expect("pad down moves down the screen", DemoEx.move(100, 100, 0, {0, -156}), {100, 104}),
-      expect("pad right moves right", DemoEx.move(100, 100, 0, {156, 0}), {104, 100}),
-      expect("d-pad still works", DemoEx.move(100, 100, @key_dup, {0, 0}), {100, 97}),
-      expect("stick overrides an opposing d-pad", DemoEx.move(100, 100, 32, {156, 0}), {104, 100}),
-      expect("clamped at the top edge", DemoEx.move(0, 0, @key_dup, {0, 0}), {0, 0}),
-      expect("clamped at the bottom right", DemoEx.move(376, 216, 0, {156, -156}), {376, 216}),
+      expect("pad up moves up the screen", DemoEx.move(100, 100, 0, {0, 156}, :none), {100, 96}),
+      expect(
+        "pad down moves down the screen",
+        DemoEx.move(100, 100, 0, {0, -156}, :none),
+        {100, 104}
+      ),
+      expect("pad right moves right", DemoEx.move(100, 100, 0, {156, 0}, :none), {104, 100}),
+      expect("d-pad still works", DemoEx.move(100, 100, @key_dup, {0, 0}, :none), {100, 97}),
+      expect(
+        "stick overrides an opposing d-pad",
+        DemoEx.move(100, 100, 32, {156, 0}, :none),
+        {104, 100}
+      ),
+      expect("clamped at the top edge", DemoEx.move(0, 0, @key_dup, {0, 0}, :none), {0, 0}),
+      expect(
+        "clamped at the bottom right",
+        DemoEx.move(376, 216, 0, {156, -156}, :none),
+        {376, 216}
+      ),
       expect(
         "cpad_dirs on a big mask",
         IO.iodata_to_binary(DemoEx.cpad_dirs(@key_cpad_down ||| @key_cpad_right)),
@@ -106,6 +118,37 @@ defmodule ExSmoke do
       expect("cpad_dirs single", IO.iodata_to_binary(DemoEx.cpad_dirs(@key_cpad_up)), "up "),
       expect("cpad_dirs at rest", IO.iodata_to_binary(DemoEx.cpad_dirs(0)), "-"),
       expect("d-pad up is not a cpad direction", IO.iodata_to_binary(DemoEx.cpad_dirs(@key_dup)), "-")
+    ]
+  end
+
+  # :ctr.touch/0 returns `{x, y} | :none`, so the Elixir demo's hot loop
+  # dispatches every frame on a two-clause head mixing a tuple pattern with an
+  # atom, and interpolates the result into the HUD line. Both go through
+  # exavmlib rather than the host's standard library here.
+  defp touch_checks do
+    [
+      expect("touch maps the screen centre", DemoEx.touch_pos({160, 120}), {188, 108}),
+      expect("touch x is stretched by 400/320", DemoEx.touch_pos({256, 120}), {308, 108}),
+      expect("touch y is not scaled", DemoEx.touch_pos({160, 60}), {188, 48}),
+      expect("touch clamps at the far corner", DemoEx.touch_pos({319, 239}), {376, 216}),
+      # Clause selection: the atom :none must not match the tuple head.
+      expect("no touch falls through to the stick",
+        DemoEx.move(100, 100, 0, {156, 0}, :none), {104, 100}),
+      expect("a touch overrides the stick",
+        DemoEx.move(100, 100, 0, {-156, 0}, {160, 120}), {188, 108}),
+      expect("a touch overrides the d-pad",
+        DemoEx.move(100, 100, @key_dup, {0, 0}, {160, 120}), {188, 108}),
+      # A touch at the origin is a touch, not an absence of one.
+      expect("touch at (0, 0) moves the square",
+        DemoEx.move(100, 100, 0, {0, 0}, {0, 0}), {0, 0}),
+      # The HUD line, built the way render/5 builds it: interpolation of the
+      # label into a binary is String.Chars out of exavmlib.
+      expect("touch label", DemoEx.touch_label({12, 34}), "12, 34"),
+      expect("touch label at rest", DemoEx.touch_label(:none), "-"),
+      expect("touch label interpolates into the HUD line",
+        "touch #{DemoEx.touch_label({160, 120})}", "touch 160, 120"),
+      expect("touch label at rest interpolates",
+        "touch #{DemoEx.touch_label(:none)}", "touch -")
     ]
   end
 end
