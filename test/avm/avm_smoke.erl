@@ -21,7 +21,7 @@
 -define(KEY_CPAD_DOWN, 16#80000000).
 
 start() ->
-    Checks = keys_checks() ++ format_checks() ++ demo_checks(),
+    Checks = keys_checks() ++ format_checks() ++ demo_checks() ++ touch_checks(),
     Failures = [F || {fail, _, _, _} = F <- Checks],
     lists:foreach(
         fun({fail, What, Got, Want}) ->
@@ -75,9 +75,9 @@ demo_checks() ->
         expect("axis at full deflection", demo:axis(156), 4),
         expect("axis inside deadzone", demo:axis(10), 0),
         expect("axis negative", demo:axis(-156), -4),
-        expect("pad up moves up the screen", demo:move(100, 100, 0, {0, 156}), {100, 96}),
-        expect("pad right moves right", demo:move(100, 100, 0, {156, 0}), {104, 100}),
-        expect("d-pad still works", demo:move(100, 100, ?KEY_DUP, {0, 0}), {100, 97}),
+        expect("pad up moves up the screen", demo:move(100, 100, 0, {0, 156}, none), {100, 96}),
+        expect("pad right moves right", demo:move(100, 100, 0, {156, 0}, none), {104, 100}),
+        expect("d-pad still works", demo:move(100, 100, ?KEY_DUP, {0, 0}, none), {100, 97}),
         %% List comprehension over the widened mask, as render/4 does each frame.
         expect("cpad_dirs on a big mask",
             lists:flatten(demo:cpad_dirs(?KEY_CPAD_DOWN bor ?KEY_CPAD_RIGHT)), "down right "),
@@ -85,4 +85,25 @@ demo_checks() ->
         %% Float literals reach the VM: draw_text/5 is called with 0.5 and 0.4.
         expect("float literal is a float", is_float(0.5), true),
         expect("float arithmetic", 0.5 * 2, 1.0)
+    ].
+
+%% ctr:touch/0 returns `{X, Y} | none`, so the demo's hot loop dispatches every
+%% frame on a two-clause head that mixes a tuple pattern with an atom. AtomVM has
+%% to select the right clause, and touch_pos/1 has to do its scaling with the
+%% VM's own div and multiplication -- neither is exercised by the host OTP run.
+touch_checks() ->
+    [
+        expect("touch maps the screen centre", demo:touch_pos({160, 120}), {188, 108}),
+        expect("touch x is stretched by 400/320", demo:touch_pos({256, 120}), {308, 108}),
+        expect("touch clamps at the far corner", demo:touch_pos({319, 239}), {376, 216}),
+        %% Clause selection: the atom none must not match the tuple head.
+        expect("no touch falls through to the stick",
+            demo:move(100, 100, 0, {156, 0}, none), {104, 100}),
+        expect("a touch overrides the stick",
+            demo:move(100, 100, 0, {-156, 0}, {160, 120}), {188, 108}),
+        %% A touch at the origin is a touch, not an absence of one.
+        expect("touch at (0, 0) moves the square", demo:move(100, 100, 0, {0, 0}, {0, 0}), {0, 0}),
+        %% The HUD line, built the way render/5 builds it.
+        expect("touch label", lists:flatten(demo:touch_label({12, 34})), "12, 34"),
+        expect("touch label at rest", lists:flatten(demo:touch_label(none)), "-")
     ].

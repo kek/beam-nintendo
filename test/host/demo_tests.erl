@@ -1,9 +1,12 @@
 %% Host unit tests for the demo's pure movement maths.
 %%
-%% The demo runs on a 3DS, but move/4, axis/1 and cpad_dirs/1 touch no NIFs, so
-%% a made-up stick deflection can be checked here. That matters most for the Y
-%% axis: the Circle Pad reads positive upwards while the screen counts downwards,
-%% an inversion nothing but hardware would otherwise catch.
+%% The demo runs on a 3DS, but move/5, axis/1, cpad_dirs/1, touch_pos/1 and
+%% touch_label/1 touch no NIFs, so a made-up stick deflection or finger can be
+%% checked here. That matters most where two coordinate spaces disagree: the
+%% Circle Pad reads positive upwards while the screen counts downwards, and a
+%% touch arrives in the bottom screen's 320-wide space while the square lives on
+%% the 400-wide top screen. Neither inversion nor scale would be caught by
+%% anything short of hardware.
 %%
 %% Run with tools/test_host.sh (which compiles demo.erl with -DTEST).
 %%
@@ -13,6 +16,7 @@
 -module(demo_tests).
 -export([run/0]).
 
+-define(KEY_TOUCH, 16#00100000).
 -define(KEY_DRIGHT, 16).
 -define(KEY_DLEFT, 32).
 -define(KEY_DUP, 64).
@@ -27,11 +31,13 @@
 -define(MAX_X, 376).
 -define(MAX_Y, 216).
 -define(NO_PAD, {0, 0}).
+-define(NO_TOUCH, none).
 
 run() ->
     Results =
         axis_tests() ++ analog_move_tests() ++ dpad_move_tests() ++
-            clamp_tests() ++ cpad_dirs_tests(),
+            clamp_tests() ++ cpad_dirs_tests() ++ touch_pos_tests() ++
+            touch_move_tests() ++ touch_label_tests(),
     Failures = [F || {fail, _, _, _} = F <- Results],
     lists:foreach(
         fun({fail, What, Got, Want}) ->
@@ -72,44 +78,113 @@ axis_tests() ->
 
 analog_move_tests() ->
     [
-        expect("pad right moves right", demo:move(100, 100, 0, {156, 0}), {104, 100}),
-        expect("pad left moves left", demo:move(100, 100, 0, {-156, 0}), {96, 100}),
+        expect("pad right moves right", demo:move(100, 100, 0, {156, 0}, ?NO_TOUCH), {104, 100}),
+        expect("pad left moves left", demo:move(100, 100, 0, {-156, 0}, ?NO_TOUCH), {96, 100}),
         %% The inversion: pad Y is positive up, screen Y is positive down.
-        expect("pad up moves up the screen", demo:move(100, 100, 0, {0, 156}), {100, 96}),
-        expect("pad down moves down the screen", demo:move(100, 100, 0, {0, -156}), {100, 104}),
-        expect("pad diagonal moves both axes", demo:move(100, 100, 0, {156, 156}), {104, 96}),
-        expect("pad at rest does not drift", demo:move(100, 100, 0, ?NO_PAD), {100, 100}),
-        expect("pad inside deadzone does not drift", demo:move(100, 100, 0, {12, -9}), {100, 100})
+        expect("pad up moves up the screen", demo:move(100, 100, 0, {0, 156}, ?NO_TOUCH),
+            {100, 96}),
+        expect("pad down moves down the screen", demo:move(100, 100, 0, {0, -156}, ?NO_TOUCH),
+            {100, 104}),
+        expect("pad diagonal moves both axes", demo:move(100, 100, 0, {156, 156}, ?NO_TOUCH),
+            {104, 96}),
+        expect("pad at rest does not drift", demo:move(100, 100, 0, ?NO_PAD, ?NO_TOUCH),
+            {100, 100}),
+        expect("pad inside deadzone does not drift", demo:move(100, 100, 0, {12, -9}, ?NO_TOUCH),
+            {100, 100})
     ].
 
 dpad_move_tests() ->
     [
         %% Existing D-pad behaviour, unchanged: fixed 3px per frame.
-        expect("d-pad right", demo:move(100, 100, ?KEY_DRIGHT, ?NO_PAD), {103, 100}),
-        expect("d-pad left", demo:move(100, 100, ?KEY_DLEFT, ?NO_PAD), {97, 100}),
-        expect("d-pad up", demo:move(100, 100, ?KEY_DUP, ?NO_PAD), {100, 97}),
-        expect("d-pad down", demo:move(100, 100, ?KEY_DDOWN, ?NO_PAD), {100, 103}),
-        expect("opposed d-pad cancels", demo:move(100, 100, ?KEY_DLEFT bor ?KEY_DRIGHT, ?NO_PAD),
-            {100, 100}),
+        expect("d-pad right", demo:move(100, 100, ?KEY_DRIGHT, ?NO_PAD, ?NO_TOUCH), {103, 100}),
+        expect("d-pad left", demo:move(100, 100, ?KEY_DLEFT, ?NO_PAD, ?NO_TOUCH), {97, 100}),
+        expect("d-pad up", demo:move(100, 100, ?KEY_DUP, ?NO_PAD, ?NO_TOUCH), {100, 97}),
+        expect("d-pad down", demo:move(100, 100, ?KEY_DDOWN, ?NO_PAD, ?NO_TOUCH), {100, 103}),
+        expect("opposed d-pad cancels",
+            demo:move(100, 100, ?KEY_DLEFT bor ?KEY_DRIGHT, ?NO_PAD, ?NO_TOUCH), {100, 100}),
         %% A resting stick must not swallow the D-pad, and a deflected one wins.
         expect("d-pad works with the stick at rest",
-            demo:move(100, 100, ?KEY_DRIGHT, {3, -2}), {103, 100}),
+            demo:move(100, 100, ?KEY_DRIGHT, {3, -2}, ?NO_TOUCH), {103, 100}),
         expect("stick overrides an opposing d-pad",
-            demo:move(100, 100, ?KEY_DLEFT, {156, 0}), {104, 100}),
+            demo:move(100, 100, ?KEY_DLEFT, {156, 0}, ?NO_TOUCH), {104, 100}),
         %% The widened bitmask also carries KEY_CPAD_*; those bits must not be
         %% mistaken for D-pad bits.
         expect("cpad bits alone do not move the square",
-            demo:move(100, 100, ?KEY_CPAD_RIGHT bor ?KEY_CPAD_DOWN, ?NO_PAD), {100, 100})
+            demo:move(100, 100, ?KEY_CPAD_RIGHT bor ?KEY_CPAD_DOWN, ?NO_PAD, ?NO_TOUCH),
+            {100, 100}),
+        %% KEY_TOUCH rides in the same bitmask. ctr:touch/0 already reports the
+        %% contact, so the bit itself must be inert here -- reading it as a
+        %% direction would drift the square whenever the screen is touched.
+        expect("the KEY_TOUCH bit alone does not move the square",
+            demo:move(100, 100, ?KEY_TOUCH, ?NO_PAD, ?NO_TOUCH), {100, 100})
     ].
 
 clamp_tests() ->
     [
-        expect("clamped at the left edge", demo:move(0, 0, ?KEY_DLEFT, ?NO_PAD), {0, 0}),
-        expect("clamped at the top edge", demo:move(0, 0, ?KEY_DUP, ?NO_PAD), {0, 0}),
+        expect("clamped at the left edge", demo:move(0, 0, ?KEY_DLEFT, ?NO_PAD, ?NO_TOUCH),
+            {0, 0}),
+        expect("clamped at the top edge", demo:move(0, 0, ?KEY_DUP, ?NO_PAD, ?NO_TOUCH), {0, 0}),
         expect("clamped at the bottom right",
-            demo:move(?MAX_X, ?MAX_Y, 0, {156, -156}), {?MAX_X, ?MAX_Y}),
+            demo:move(?MAX_X, ?MAX_Y, 0, {156, -156}, ?NO_TOUCH), {?MAX_X, ?MAX_Y}),
         expect("stops exactly on the right edge",
-            demo:move(?MAX_X - 2, 100, 0, {156, 0}), {?MAX_X, 100})
+            demo:move(?MAX_X - 2, 100, 0, {156, 0}, ?NO_TOUCH), {?MAX_X, 100})
+    ].
+
+%% A touch is a point on the 320x240 bottom screen; the square's corner is a
+%% point on the 400x240 top screen. Three things happen between them: the width
+%% is scaled by 400/320, the square is centred on the finger, and the result is
+%% clamped on screen. The height is *not* scaled -- both screens are 240 tall,
+%% and scaling it would be an easy and invisible mistake.
+touch_pos_tests() ->
+    [
+        expect("centre of the touch screen maps to centre of the top screen",
+            demo:touch_pos({160, 120}), {188, 108}),
+        %% 160/320 of the width -> 200/400 of the width, less half the square.
+        expect("touch x is stretched by 400/320", demo:touch_pos({256, 120}), {308, 108}),
+        expect("touch y is not scaled", demo:touch_pos({160, 60}), {188, 48}),
+        expect("touch y is not scaled, low", demo:touch_pos({160, 180}), {188, 168}),
+        %% Centring: the corner sits half a square up and left of the finger.
+        expect("the square is centred on the finger", demo:touch_pos({80, 100}), {88, 88}),
+        %% Edges clamp instead of hanging the square off the screen.
+        expect("touch at the top-left corner clamps", demo:touch_pos({0, 0}), {0, 0}),
+        expect("touch at the bottom-right corner clamps",
+            demo:touch_pos({319, 239}), {?MAX_X, ?MAX_Y}),
+        expect("touch on the right edge clamps in x", demo:touch_pos({319, 120}),
+            {?MAX_X, 108}),
+        expect("touch on the bottom edge clamps in y", demo:touch_pos({160, 239}),
+            {188, ?MAX_Y})
+    ].
+
+touch_move_tests() ->
+    [
+        %% Absolute: where the square was, and what the stick and D-pad say, are
+        %% all irrelevant while a finger is down.
+        expect("touch jumps the square from anywhere",
+            demo:move(0, 0, 0, ?NO_PAD, {160, 120}), {188, 108}),
+        expect("touch from the far corner lands in the same place",
+            demo:move(?MAX_X, ?MAX_Y, 0, ?NO_PAD, {160, 120}), {188, 108}),
+        expect("touch beats a fully deflected stick",
+            demo:move(100, 100, 0, {-156, 156}, {160, 120}), {188, 108}),
+        expect("touch beats the d-pad",
+            demo:move(100, 100, ?KEY_DLEFT, ?NO_PAD, {160, 120}), {188, 108}),
+        %% The trap ctr_touch_position/5 exists to avoid, seen from Erlang: a
+        %% touch at the origin is a real touch, not an absent one.
+        expect("a touch at (0, 0) still moves the square",
+            demo:move(100, 100, 0, ?NO_PAD, {0, 0}), {0, 0}),
+        %% And with no finger down the other inputs work exactly as before.
+        expect("no touch falls through to the stick",
+            demo:move(100, 100, 0, {156, 0}, ?NO_TOUCH), {104, 100}),
+        expect("no touch falls through to the d-pad",
+            demo:move(100, 100, ?KEY_DUP, ?NO_PAD, ?NO_TOUCH), {100, 97})
+    ].
+
+%% The HUD line, in the bottom screen's coordinates rather than the square's.
+touch_label_tests() ->
+    [
+        expect("no touch", flat(demo:touch_label(none)), "-"),
+        expect("touch at the centre", flat(demo:touch_label({160, 120})), "160, 120"),
+        expect("touch at the origin", flat(demo:touch_label({0, 0})), "0, 0"),
+        expect("touch at the far corner", flat(demo:touch_label({319, 239})), "319, 239")
     ].
 
 cpad_dirs_tests() ->

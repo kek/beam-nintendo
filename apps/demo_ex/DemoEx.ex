@@ -3,17 +3,19 @@
 #
 # This is apps/demo/demo.erl ported line for line, so what it demonstrates is
 # not new behaviour but a new language reaching the same hardware -- the whole
-# current :ctr API, including ctr:circle_pad/0 and ctr:draw_text/5, called from
-# a compiled .ex against AtomVM's Elixir standard library (exavmlib).
+# current :ctr API, including ctr:circle_pad/0, ctr:touch/0 and ctr:draw_text/5,
+# called from a compiled .ex against AtomVM's Elixir standard library
+# (exavmlib).
 #
 # Two things are Elixir's rather than Erlang's and are here on purpose:
 # string interpolation builds the HUD labels, and those labels reach
 # ctr:draw_text/5 as binaries -- the NIF folds chardata, so an Elixir string
 # needs no conversion.
 #
-#   Circle Pad -> move the square (speed follows deflection)
-#   D-pad      -> move the square (fixed speed)
-#   START      -> quit
+#   Circle Pad    -> move the square (speed follows deflection)
+#   D-pad         -> move the square (fixed speed)
+#   bottom screen -> jump the square to the touched point (absolute; wins)
+#   START         -> quit
 #
 # Build with:  tools/build.sh apps/demo_ex
 #
@@ -39,9 +41,11 @@ defmodule DemoEx do
   @key_cpad_up 0x40000000
   @key_cpad_down 0x80000000
 
-  # Top screen is 400x240.
+  # Top screen is 400x240; the bottom (touch) screen is 320x240, so a touch has
+  # to be stretched across the width but not the height.
   @top_w 400
   @top_h 240
+  @bot_w 320
   @size 24
   @speed 3
 
@@ -62,7 +66,7 @@ defmodule DemoEx do
   @line_h 18
 
   def start do
-    IO.puts("Circle Pad or D-pad moves the square. START = quit")
+    IO.puts("Circle Pad, D-pad or the touch screen moves the square. START = quit")
     logger = spawn(fn -> logger_loop() end)
     x0 = div(@top_w - @size, 2)
     y0 = div(@top_h - @size, 2)
@@ -80,8 +84,9 @@ defmodule DemoEx do
       else
         # Analog values reflect the same scan_input as the bitmasks.
         pad = :ctr.circle_pad()
-        {x2, y2} = move(x, y, held, pad)
-        render(x2, y2, held, pad)
+        touch = :ctr.touch()
+        {x2, y2} = move(x, y, held, pad, touch)
+        render(x2, y2, held, pad, touch)
         if {x2, y2} != {x, y}, do: send(logger, {:pos, x2, y2})
         loop(x2, y2, logger)
       end
@@ -90,15 +95,21 @@ defmodule DemoEx do
     end
   end
 
-  defp render(x, y, held, {cx, cy}) do
+  # Everything goes on the top screen, touch readout included: the bottom screen
+  # is the one under the finger, and it is already the console's.
+  defp render(x, y, held, {cx, cy}, touch) do
     :ctr.frame_begin(@bg)
     :ctr.draw_rect(x, y, @size, @size, @fg)
     # Interpolated strings are binaries; draw_text/5 takes them as chardata.
     :ctr.draw_text(8, 8, @text_scale, @ink, "square #{x}, #{y}")
     :ctr.draw_text(8, 8 + @line_h, @text_scale, @ink, "cpad #{cx}, #{cy}")
+    :ctr.draw_text(8, 8 + 2 * @line_h, @text_scale, @ink, "touch #{touch_label(touch)}")
     # An iolist works just as well, and keeps cpad_dirs/1 allocation-free.
-    :ctr.draw_text(8, 8 + 2 * @line_h, @text_scale, @ink_dim, ["held ", cpad_dirs(held)])
-    :ctr.draw_text(8, @top_h - 20, @hint_scale, @ink_dim, "Circle Pad or D-pad to move, START to quit")
+    :ctr.draw_text(8, 8 + 3 * @line_h, @text_scale, @ink_dim, ["held ", cpad_dirs(held)])
+
+    :ctr.draw_text(8, @top_h - 20, @hint_scale, @ink_dim,
+      "Circle Pad, D-pad or touch to move, START to quit")
+
     :ctr.frame_end()
   end
 
@@ -123,8 +134,26 @@ defmodule DemoEx do
     end
   end
 
-  # The Circle Pad wins whenever it is out of its deadzone; otherwise the D-pad.
-  def move(x, y, keys, {cx, cy}) do
+  # The touch readout, in the bottom screen's own coordinates -- what
+  # :ctr.touch/0 returned, not where the square ended up.
+  def touch_label(:none), do: "-"
+  def touch_label({tx, ty}), do: "#{tx}, #{ty}"
+
+  # A point on the 320x240 bottom screen -> the top-left corner of the square on
+  # the 400x240 top screen. The widths differ, so x is scaled and y is not; the
+  # square is then centred on the finger, and clamped so a touch at the very
+  # edge still leaves it fully on screen.
+  def touch_pos({tx, ty}) do
+    {clamp(div(tx * @top_w, @bot_w) - div(@size, 2), 0, @top_w - @size),
+     clamp(ty - div(@size, 2), 0, @top_h - @size)}
+  end
+
+  # Touch beats everything: it names a place rather than a direction, so there is
+  # nothing sensible to blend it with. Otherwise the Circle Pad wins whenever it
+  # is out of its deadzone, and failing that the D-pad.
+  def move(_x, _y, _keys, _pad, {tx, ty}), do: touch_pos({tx, ty})
+
+  def move(x, y, keys, {cx, cy}, :none) do
     # The pad's Y axis is positive upwards, the screen's is positive downwards.
     {dx, dy} =
       case {axis(cx), axis(-cy)} do
