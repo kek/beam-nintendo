@@ -17,6 +17,7 @@ modeled on AtomVM's rp2040 (Raspberry Pi Pico) port.
 | **M2** interactive | `spawn`/`send`/`receive` + button input | ✅ builds |
 | **M3** graphics | citro2d drawing on the top screen (movable square) | ✅ builds |
 | **M4** text + analog | citro2d text on the top screen, Circle Pad as input | ✅ builds |
+| **M5** Elixir | `exavmlib` is packed and a compiled `.ex` drives the `:ctr` NIFs | ✅ builds |
 
 **M1 confirmed on hardware.** `hello` runs on a real 3DS. **M2** initially
 crashed with `error:undef` because only the app `.beam` was packed and AtomVM
@@ -38,11 +39,14 @@ src/platforms/ctr/          the port (kept out of the pristine submodule)
 apps/hello/hello.erl        M1 smoke test
 apps/demo/demo.erl          interactive demo (Circle Pad/D-pad move a labelled
                             square; START=quit)
+apps/demo_ex/DemoEx.ex      the same demo in Elixir, on the same :ctr NIFs
 test/host/                  host unit tests for the pure logic
-test/avm/                   the demo's Erlang run under AtomVM on the host
+test/avm/                   the demos' Erlang and Elixir run under AtomVM on
+                            the host
 tools/build.sh              compile -> pack app.avm -> embed -> build .3dsx
+tools/toolchain.sh          resolves the pinned erlc and (optional) elixirc
 tools/test_host.sh          run the host unit tests (no devkitPro, no 3DS)
-tools/test_avm.sh           run the demo's Erlang under a host AtomVM
+tools/test_avm.sh           run both demos' code under a host AtomVM
 third_party/AtomVM          upstream AtomVM (submodule, pinned v0.6.6)
 docs/superpowers/specs/     design spec
 ```
@@ -53,6 +57,16 @@ docs/superpowers/specs/     design spec
 - **erlc from OTP ≤ 27.** AtomVM 0.6.6 cannot read BEAM files from newer OTP.
   Set `ERLC` to an OTP 26/27 `erlc` (e.g. via asdf). Building with a newer OTP
   will pack fine but the modules may fail to load at runtime.
+- **elixirc — optional, only for Elixir apps.** Set `ELIXIRC` to an `elixirc`
+  that *runs on the OTP `ERLC` pins*: the BEAM format comes from whichever ERTS
+  executes the compiler, not from the one Elixir was built against. Elixir
+  **1.17.2 built for OTP 26** (asdf's `1.17.2-otp-26`) matches the pinned OTP
+  26.2.5 and is what this port is developed against; an Elixir built for OTP 28
+  or newer cannot boot on OTP 26 at all. `tools/toolchain.sh` checks this by
+  starting the compiler, and falls back to an Erlang-only build with a warning
+  rather than producing a pack that only fails on hardware. Don't rely on a bare
+  `elixirc` from an asdf shim — it resolves to whatever the global
+  `.tool-versions` says.
 - **mbedtls@3** on the host (only to build the PackBEAM packing tool):
   `brew install mbedtls@3`.
 - Clone with submodules: `git clone --recurse-submodules …` (or
@@ -63,13 +77,42 @@ docs/superpowers/specs/     design spec
 ```sh
 export DEVKITPRO=/opt/devkitpro
 export ERLC="$HOME/.asdf/installs/erlang/26.2.5/bin/erlc"   # any OTP <= 27
+# Optional, for Elixir apps; must run on the OTP above:
+export ELIXIRC="$HOME/.asdf/installs/elixir/1.17.2-otp-26/bin/elixirc"
 
 tools/build.sh apps/demo      # interactive graphics/text demo (default)
-# or
+tools/build.sh apps/demo_ex   # the same demo, written in Elixir
 tools/build.sh apps/hello     # M1 hello
 ```
 
 Output: `build/atomvm_ctr.3dsx`.
+
+## Writing apps
+
+An app is a directory under `apps/` holding `.erl` and/or `.ex` sources. The
+first source alphabetically (Erlang before Elixir) is the **start module**, and
+its `start/0` is what boots. `.ex` files must be named after the module they
+define — `DemoEx.ex` holds `DemoEx` — because that is how the build finds the
+compiled `Elixir.DemoEx.beam`; AtomVM's own `exavmlib` sources follow the same
+convention.
+
+Erlang apps do not need Elixir. `ELIXIRC` only decides whether `exavmlib` is
+packed and whether `.ex` sources can be compiled at all; without it, an Erlang
+app builds byte for byte as before, and an app containing `.ex` sources fails
+with a message instead of silently dropping them.
+
+Elixir on this VM is AtomVM's `exavmlib`, not the full Elixir standard library:
+`Enum`, `Kernel`, `IO`, `List`, `Map`, `MapSet`, `Keyword`, `Process`, `Range`,
+`Base`, `Integer`, `Tuple`, the exception structs and the `String.Chars` /
+`List.Chars` / `Collectable` / `Enumerable` protocols. Anything outside that set
+compiles happily on the host and then raises `error:undef` on the 3DS, so run
+`tools/test_avm.sh` — it executes the app's own Elixir against the same
+`exavmlib` that gets packed. (Compiling `exavmlib` with a modern `elixirc` also
+prints a page of deprecation warnings from those upstream sources; they are
+upstream's, and harmless.)
+
+Elixir strings are binaries and `ctr:draw_text/5` folds chardata, so an
+interpolated string can be passed to it directly, as can an iolist.
 
 ## Run
 
@@ -81,10 +124,12 @@ Output: `build/atomvm_ctr.3dsx`.
 
 ## How it works
 
-1. `tools/build.sh` compiles the app's `.erl` with host `erlc`, builds the
-   AtomVM standard library (`atomvmlib.avm`, Elixir disabled), then packs the
-   app `.beam`s **plus** `atomvmlib.avm` into `app.avm` (PackBEAM format) with
-   the start module flagged. Standard-library modules load lazily on first call.
+1. `tools/build.sh` compiles the app's `.erl` with host `erlc` and its `.ex`
+   with host `elixirc`, builds the AtomVM standard library (`atomvmlib.avm` —
+   estdlib + eavmlib + alisp, plus `exavmlib` when Elixir is available), then
+   packs the app `.beam`s **plus** `atomvmlib.avm` into `app.avm` (PackBEAM
+   format) with the start module flagged. Standard-library modules load lazily
+   on first call.
 2. `app.avm` is embedded as a **RomFS** asset in the `.3dsx`.
 3. On boot, `main.c` inits libctru (gfx + bottom-screen console + RomFS), reads
    `romfs:/app.avm` into RAM, and runs the start module's `start/0` via
@@ -110,14 +155,19 @@ Output: `build/atomvm_ctr.3dsx`.
 
 ```sh
 tools/test_host.sh     # pure C conversions + the demo's movement maths
-tools/test_avm.sh      # the demo's Erlang under a real AtomVM (generic_unix)
+tools/test_avm.sh      # both demos' code under a real AtomVM (generic_unix)
 ```
 
-Both run on the host, so they gate every change. `test_avm.sh` executes the app's
-Erlang on upstream AtomVM's Unix platform — no `:ctr` NIFs and 64-bit rather than
-32-bit terms, so it proves the language and standard-library features the app
-relies on (`band` over a mask too wide for an immediate integer, `io_lib:format`,
-list comprehensions, float literals) rather than anything about the 3DS.
+Both run on the host, so they gate every change. `test_avm.sh` executes the apps'
+own code on upstream AtomVM's Unix platform — no `:ctr` NIFs and 64-bit rather
+than 32-bit terms, so it proves the language and standard-library features the
+apps rely on (`band` over a mask too wide for an immediate integer,
+`io_lib:format`, list comprehensions, float literals) rather than anything about
+the 3DS. Its Elixir half runs `apps/demo_ex`'s compiled `.beam` against the same
+`exavmlib` the build packs, which is the only cheap way to catch an Elixir call
+that exists on the host but not in AtomVM's subset — that failure is an
+`error:undef` at runtime, exactly the bug that bit M2. It is skipped when
+`elixirc` is absent.
 
 Neither can prove a pixel reaches a screen. That needs `3dslink` to real
 hardware; Azahar is GUI-only and cannot be driven headlessly.
